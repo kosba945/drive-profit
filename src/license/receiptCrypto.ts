@@ -25,11 +25,22 @@ function base64UrlToUint8Array(b64url: string): Uint8Array<ArrayBuffer> {
 }
 
 function pemToArrayBuffer(pem: string): ArrayBuffer {
-  const normalized = pem
+  const cleanedPem = pem
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\r\\n/g, '\n')
     .replace(/\\n/g, '\n')
+    .replace(/\r\n/g, '\n');
+
+  const normalized = cleanedPem
     .replace(/-----BEGIN [^-]+-----/g, '')
     .replace(/-----END [^-]+-----/g, '')
     .replace(/\s+/g, '');
+
+  if (!normalized || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)) {
+    throw new Error('Invalid PEM base64 payload');
+  }
+
   const binary = atob(normalized);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {

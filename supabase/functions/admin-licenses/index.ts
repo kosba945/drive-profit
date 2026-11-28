@@ -1,3 +1,4 @@
+
 import { getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
 import { generateLicenseKey, sha256Hex } from '../_shared/crypto.ts';
 import { createSupabaseAdminClient } from '../_shared/supabaseAdmin.ts';
@@ -54,7 +55,11 @@ Deno.serve(async (req: Request) => {
       .eq('role', 'owner')
       .maybeSingle();
 
-    if (adminErr || !adminRow) {
+    if (adminErr) {
+      return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+    }
+
+    if (!adminRow) {
       return jsonResponse(req, { ok: false, code: 'FORBIDDEN' }, 403);
     }
 

@@ -9,9 +9,17 @@ dist
 # Rider / IDE
 .idea/
 
-# Private signing keys
+# Private signing keys & accidental clipboard exports
 *.pem
 *.key
+*.textClipping
+
+# Supabase CLI temporary files
+supabase/.temp/
+
+# Playwright artifacts
+playwright-report/
+test-results/
 
 # Environment files
 .env.*

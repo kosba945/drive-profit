@@ -59,19 +59,31 @@ function base64UrlToBytes(b64url: string): Uint8Array {
 }
 
 function pemToArrayBuffer(pem: string): ArrayBuffer {
-  const normalized = pem
-    .replace(/\\n/g, '\n')
-    .replace(/-----BEGIN [^-]+-----/g, '')
-    .replace(/-----END [^-]+-----/g, '')
-    .replace(/\s+/g, '');
+  const cleanedPem = pem
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .replace(/\\r\\n/g, '\n')
+      .replace(/\\n/g, '\n')
+      .replace(/\r\n/g, '\n');
+
+  const normalized = cleanedPem
+      .replace(/-----BEGIN [^-]+-----/g, '')
+      .replace(/-----END [^-]+-----/g, '')
+      .replace(/\s+/g, '');
+
+  if (!normalized || !/^[A-Za-z0-9+/]*={0,2}$/.test(normalized)) {
+    throw new Error('Invalid PEM base64 payload');
+  }
+
   const binary = atob(normalized);
   const bytes = new Uint8Array(binary.length);
+
   for (let i = 0; i < binary.length; i++) {
     bytes[i] = binary.charCodeAt(i);
   }
+
   return bytes.buffer;
 }
-
 async function importSigningPrivateKey(privateKeyPem: string): Promise<CryptoKey> {
   const keyData = pemToArrayBuffer(privateKeyPem);
   return await crypto.subtle.importKey(

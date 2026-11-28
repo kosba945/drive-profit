@@ -112,6 +112,12 @@ describe('Drive Profit — Frontend License Activation & Offline Verification', 
     const verified = await verifyOfflineReceipt(receipt, 'dev_device_A', publicKeyPem);
     expect(verified).toEqual(payload);
 
+    // Valid when public key PEM is wrapped in quotes with escaped newlines (Vercel/env format)
+    const doubleQuotedPem = `"${publicKeyPem.trim().replace(/\n/g, '\\n')}"`;
+    const singleQuotedCrLfPem = `'${publicKeyPem.trim().replace(/\n/g, '\\r\\n')}'`;
+    expect(await verifyOfflineReceipt(receipt, 'dev_device_A', doubleQuotedPem)).toEqual(payload);
+    expect(await verifyOfflineReceipt(receipt, 'dev_device_A', singleQuotedCrLfPem)).toEqual(payload);
+
     // Rejected on different device (prevents copying receipt to another device)
     const wrongDevice = await verifyOfflineReceipt(receipt, 'dev_device_B', publicKeyPem);
     expect(wrongDevice).toBeNull();
