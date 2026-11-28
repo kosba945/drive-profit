@@ -1,0 +1,242 @@
+import { getLicenseConfigFromEnv } from './licenseService';
+
+export interface AdminActivationInfo {
+  id: string;
+  device_id: string;
+  device_label: string | null;
+  activated_at: string;
+  last_verified_at: string;
+  is_active: boolean;
+  reset_at: string | null;
+}
+
+export interface AdminLicenseRecord {
+  id: string;
+  key_prefix: string;
+  plan: 'lifetime';
+  status: 'active' | 'revoked';
+  max_devices: number;
+  customer_name: string | null;
+  customer_contact: string | null;
+  notes: string | null;
+  created_at: string;
+  revoked_at: string | null;
+  updated_at?: string;
+  license_activations?: AdminActivationInfo[];
+}
+
+export interface AdminAuthSession {
+  accessToken: string;
+  email: string;
+  userId: string;
+}
+
+export interface AdminConfig {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+}
+
+export class AdminAuthError extends Error {
+  readonly code: 'UNAUTHORIZED' | 'FORBIDDEN' | 'INVALID_CREDENTIALS' | 'NOT_CONFIGURED' | 'SERVER_ERROR';
+  constructor(
+    code: 'UNAUTHORIZED' | 'FORBIDDEN' | 'INVALID_CREDENTIALS' | 'NOT_CONFIGURED' | 'SERVER_ERROR',
+    message: string
+  ) {
+    super(message);
+    this.code = code;
+  }
+}
+
+export function getAdminConfigFromEnv(): AdminConfig {
+  const cfg = getLicenseConfigFromEnv();
+  return {
+    supabaseUrl: cfg.supabaseUrl,
+    supabaseAnonKey: cfg.supabaseAnonKey,
+  };
+}
+
+export interface AdminServiceDeps {
+  config?: AdminConfig;
+  fetchImpl?: typeof fetch;
+}
+
+export class AdminLicenseService {
+  private readonly config: AdminConfig;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(deps: AdminServiceDeps = {}) {
+    this.config = deps.config ?? getAdminConfigFromEnv();
+    this.fetchImpl = deps.fetchImpl ?? globalThis.fetch.bind(globalThis);
+  }
+
+  isConfigured(): boolean {
+    return Boolean(this.config.supabaseUrl && this.config.supabaseAnonKey);
+  }
+
+  /**
+   * Signs in the owner using Supabase Auth (email + password) and immediately verifies
+   * server-side admin_users authorization by calling admin-licenses.
+   */
+  async signInOwner(email: string, password: string): Promise<AdminAuthSession> {
+    if (!this.isConfigured()) {
+      throw new AdminAuthError('NOT_CONFIGURED', 'إعدادات Supabase غير مضبوطة.');
+    }
+
+    const res = await this.fetchImpl(
+      `${this.config.supabaseUrl}/auth/v1/token?grant_type=password`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: this.config.supabaseAnonKey,
+        },
+        cache: 'no-store',
+        body: JSON.stringify({ email: email.trim(), password }),
+      }
+    );
+
+    const data = (await res.json().catch(() => ({}))) as {
+      access_token?: string;
+      user?: { id?: string; email?: string };
+      error_description?: string;
+      msg?: string;
+    };
+
+    if (!res.ok || !data.access_token || !data.user?.id) {
+      throw new AdminAuthError(
+        'INVALID_CREDENTIALS',
+        'البريد الإلكتروني أو كلمة المرور غير صحيحة.'
+      );
+    }
+
+    const session: AdminAuthSession = {
+      accessToken: data.access_token,
+      email: data.user.email || email.trim(),
+      userId: data.user.id,
+    };
+
+    // Enforce server-side owner verification before granting dashboard access
+    try {
+      await this.listLicenses(session.accessToken);
+    } catch (err) {
+      // Sign out non-owner accounts immediately
+      await this.signOut(session.accessToken).catch(() => {});
+      throw err;
+    }
+
+    return session;
+  }
+
+  async signOut(accessToken: string): Promise<void> {
+    if (!this.isConfigured() || !accessToken) return;
+    await this.fetchImpl(`${this.config.supabaseUrl}/auth/v1/logout`, {
+      method: 'POST',
+      headers: {
+        apikey: this.config.supabaseAnonKey,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      cache: 'no-store',
+    }).catch(() => {});
+  }
+
+  private async callAdminFunction<T>(
+    accessToken: string,
+    payload: Record<string, unknown>
+  ): Promise<T> {
+    if (!this.isConfigured()) {
+      throw new AdminAuthError('NOT_CONFIGURED', 'إعدادات Supabase غير مضبوطة.');
+    }
+    if (!accessToken) {
+      throw new AdminAuthError('UNAUTHORIZED', 'يرجى تسجيل الدخول أولاً.');
+    }
+
+    const res = await this.fetchImpl(`${this.config.supabaseUrl}/functions/v1/admin-licenses`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: this.config.supabaseAnonKey,
+        Authorization: `Bearer ${accessToken}`,
+      },
+      cache: 'no-store',
+      body: JSON.stringify(payload),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      code?: string;
+    } & T;
+
+    if (res.status === 401 || data.code === 'UNAUTHORIZED') {
+      throw new AdminAuthError('UNAUTHORIZED', 'انتهت الجلسة. يرجى تسجيل الدخول مرة أخرى.');
+    }
+    if (res.status === 403 || data.code === 'FORBIDDEN') {
+      throw new AdminAuthError(
+        'FORBIDDEN',
+        'غير مصرح لك بالوصول إلى لوحة إدارة التراخيص. هذا الحساب ليس مالكاً.'
+      );
+    }
+    if (!res.ok || !data.ok) {
+      throw new AdminAuthError('SERVER_ERROR', 'حدث خطأ أثناء تنفيذ العملية على الخادم.');
+    }
+
+    return data;
+  }
+
+  async listLicenses(accessToken: string): Promise<AdminLicenseRecord[]> {
+    const res = await this.callAdminFunction<{ licenses: AdminLicenseRecord[] }>(accessToken, {
+      action: 'list',
+    });
+    return res.licenses ?? [];
+  }
+
+  async generateLicense(
+    accessToken: string,
+    input: { customerName?: string; customerContact?: string; notes?: string }
+  ): Promise<{ licenseKey: string; license: AdminLicenseRecord }> {
+    const res = await this.callAdminFunction<{
+      licenseKey: string;
+      license: AdminLicenseRecord;
+    }>(accessToken, {
+      action: 'generate',
+      customerName: input.customerName?.trim() || undefined,
+      customerContact: input.customerContact?.trim() || undefined,
+      notes: input.notes?.trim() || undefined,
+    });
+    return { licenseKey: res.licenseKey, license: res.license };
+  }
+
+  async updateLicense(
+    accessToken: string,
+    licenseId: string,
+    input: { customerName?: string; customerContact?: string; notes?: string }
+  ): Promise<void> {
+    await this.callAdminFunction(accessToken, {
+      action: 'update',
+      licenseId,
+      customerName: input.customerName?.trim() || undefined,
+      customerContact: input.customerContact?.trim() || undefined,
+      notes: input.notes?.trim() || undefined,
+    });
+  }
+
+  async revokeLicense(accessToken: string, licenseId: string): Promise<void> {
+    await this.callAdminFunction(accessToken, {
+      action: 'revoke',
+      licenseId,
+    });
+  }
+
+  async restoreLicense(accessToken: string, licenseId: string): Promise<void> {
+    await this.callAdminFunction(accessToken, {
+      action: 'restore',
+      licenseId,
+    });
+  }
+
+  async resetDeviceActivation(accessToken: string, licenseId: string): Promise<void> {
+    await this.callAdminFunction(accessToken, {
+      action: 'reset_device',
+      licenseId,
+    });
+  }
+}

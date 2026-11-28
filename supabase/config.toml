@@ -1,0 +1,10 @@
+project_id = "drive-profit"
+
+[functions.activate-license]
+verify_jwt = false
+
+[functions.verify-license]
+verify_jwt = false
+
+[functions.admin-licenses]
+verify_jwt = false

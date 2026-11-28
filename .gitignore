@@ -1,0 +1,18 @@
+node_modules
+dist
+.env
+.env.local
+.env.*.local
+.DS_Store
+*.log
+
+# Rider / IDE
+.idea/
+
+# Private signing keys
+*.pem
+*.key
+
+# Environment files
+.env.*
+!.env.example
