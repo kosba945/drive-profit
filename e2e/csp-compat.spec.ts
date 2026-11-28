@@ -46,10 +46,11 @@ test.describe('Content-Security-Policy-Report-Only Compatibility Verification', 
   }) => {
     const cspPolicy = readCspReportOnlyFromVercelJson();
 
-    // Verify essential security directives
+    // Verify essential security directives (exact Supabase origin, no wildcard)
     expect(cspPolicy).toContain("default-src 'self'");
     expect(cspPolicy).toContain("script-src 'self'");
-    expect(cspPolicy).toContain('https://*.supabase.co');
+    expect(cspPolicy).toContain('https://fjbhkfnxuppatwcbhyds.supabase.co');
+    expect(cspPolicy).not.toContain('https://*.supabase.co');
     expect(cspPolicy).toContain("worker-src 'self'");
     expect(cspPolicy).toContain("manifest-src 'self'");
     expect(cspPolicy).toContain("object-src 'none'");
@@ -137,7 +138,7 @@ test.describe('Content-Security-Policy-Report-Only Compatibility Verification', 
     const rawPolicy = readCspReportOnlyFromVercelJson();
     // Adapt only the connect-src host for the local isolated mock endpoint and Vite HMR dev script
     const testPolicy = rawPolicy
-      .replace('https://*.supabase.co', `${ISOLATED_SUPABASE_URL} ws://127.0.0.1:4173`)
+      .replace('https://fjbhkfnxuppatwcbhyds.supabase.co', `${ISOLATED_SUPABASE_URL} ws://127.0.0.1:4173`)
       .replace("script-src 'self'", "script-src 'self' 'unsafe-inline'");
 
     const backend = new IsolatedSupabaseBackend();
