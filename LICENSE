@@ -1,0 +1,69 @@
+PROPRIETARY SOFTWARE LICENSE — ALL RIGHTS RESERVED
+
+Copyright (c) 2026 Khaled Ebrahim Ali. All Rights Reserved.
+
+1. Ownership and Reservation of Rights
+This software, including its source code, documentation, user interface designs,
+database schemas, Edge Functions, scripts, graphics, screenshots, and all
+associated files (collectively, the "Software"), is the proprietary intellectual
+property of Khaled Ebrahim Ali (the "Copyright Holder").
+
+All rights not expressly granted in writing by the Copyright Holder are strictly
+reserved.
+
+2. Prohibited Uses
+Except as expressly permitted in a separate written license agreement signed by
+the Copyright Holder, you may NOT:
+  (a) copy, reproduce, or duplicate the Software, in whole or in part;
+  (b) modify, adapt, translate, reverse-engineer for redistribution, or create
+      derivative works based upon the Software;
+  (c) distribute, publish, display publicly, sublicense, sell, rent, lease,
+      lend, or otherwise transfer the Software or any portion of it to any
+      third party;
+  (d) deploy, host, or operate the Software for commercial, production, or
+      internal business purposes; or
+  (e) remove, obscure, or alter any copyright, attribution, or proprietary
+      notices contained in the Software.
+
+3. Public Repository Visibility Is Not a License
+Making this repository publicly viewable (including on GitHub or any other
+source-code hosting platform) is solely for portfolio review, educational
+inspection, and evaluation of the Copyright Holder's engineering work.
+
+  - Public visibility does NOT grant any open-source license or permission to
+    reuse, modify, redistribute, or deploy the Software.
+  - Viewing, reading, or inspecting this repository does NOT constitute a
+    commercial or end-user license to run or distribute Drive Profit. Any
+    commercial or operational use of Drive Profit requires a separate valid
+    license obtained directly from the Copyright Holder.
+  - This license does not technically prevent cloning, downloading, or forking
+    a public repository, nor does it override the hosting platform's Terms of
+    Service (for example, GitHub's Terms of Service permit users to view and
+    fork public repositories within GitHub's platform mechanics). However,
+    those platform terms do not grant you copyright permission to use, modify,
+    deploy, or redistribute the Software outside what the platform's Terms of
+    Service minimally permit.
+
+4. No Patent or Trademark Grant
+Nothing in this license grants any right, license, or interest in any patent,
+trademark, service mark, trade name, or logo, nor does this license assert or
+imply any registered patent or trademark protection.
+
+5. Disclaimer of Warranty
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE, AND NON-INFRINGEMENT.
+
+6. Limitation of Liability
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, WITHOUT LIMITATION, PROCUREMENT
+OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+IN ANY WAY OUT OF THE USE OF OR INABILITY TO USE THE SOFTWARE, EVEN IF ADVISED
+OF THE POSSIBILITY OF SUCH DAMAGE.
+
+7. Licensing Inquiries
+To request written permission or a commercial license, contact the Copyright
+Holder (Khaled Ebrahim Ali) directly.

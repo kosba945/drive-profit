@@ -93,7 +93,7 @@ Executed in real Chromium browsers against `https://drive-profit-eight.vercel.ap
 1. **[RESOLVED]** Untracked local macOS `.textClipping` file containing `k1` private key deleted; `*.textClipping` added to `.gitignore`; active signing key cleanly rotated from `k1` to `k2` across Supabase Secrets and Vercel with full 64-char SHA-256 verification and live smoke test proof.
 
 ### High
-2. **[RESOLVED & DEPLOYED]** Frontend PEM parser ([src/license/receiptCrypto.ts](file:///Users/khaled/RiderProjects/DRIVE_PROFIT/src/license/receiptCrypto.ts)) hardened to strip wrapping quotes and escaped CRLF/newlines; verified in unit tests, Playwright E2E, and live production deployment `d3f9568`.
+2. **[RESOLVED & DEPLOYED]** Frontend PEM parser ([src/license/receiptCrypto.ts](src/license/receiptCrypto.ts)) hardened to strip wrapping quotes and escaped CRLF/newlines; verified in unit tests, Playwright E2E, and live production deployment `d3f9568`.
 3. **[BLOCKED / PRODUCT DECISION]** Guest Mode is not implemented. Confirm whether v1 ships without Guest Mode or if it should be designed and scoped for a future release.
 
 ### Medium
@@ -118,10 +118,10 @@ Executed in real Chromium browsers against `https://drive-profit-eight.vercel.ap
 1. **Manual 2-Minute Live Observation (Before Flipping)**:
    - Open `https://drive-profit-eight.vercel.app/admin` in Chrome DevTools (Console tab), sign in as owner, load the license list, and confirm `0` CSP-Report-Only messages appear.
    - Test a CSV export and JSON backup download in **iPhone Safari** and **Android Chrome** with the live `Report-Only` header to confirm mobile browsers report zero issues with `blob:` downloads or Workbox font caching.
-2. **Tighten `connect-src` When Promoting to Enforcing**:
-   - Currently `connect-src` uses `https://*.supabase.co`. When promoting to enforcing `Content-Security-Policy`, consider narrowing `https://*.supabase.co` to your exact production Supabase origin (`https://<project-ref>.supabase.co`) so even another Supabase project cannot be used as an exfiltration target.
+2. **Narrowed `connect-src` (`COMPLETED` in `562add7`)**:
+   - `connect-src` in `vercel.json` has already been narrowed from `https://*.supabase.co` to the exact production Supabase project origin while remaining in `Content-Security-Policy-Report-Only` mode (`0` violations verified in isolated E2E and live production checks).
 3. **Promotion Step (Requires Your Approval)**:
-   - In `vercel.json`, rename the header key from `Content-Security-Policy-Report-Only` to `Content-Security-Policy` (keep all directives identical, plus optional narrowed Supabase host), re-run `npm run test:e2e`, and deploy.
+   - In `vercel.json`, rename the header key from `Content-Security-Policy-Report-Only` to `Content-Security-Policy` (keeping all narrowed directives intact), re-run `npm run test:e2e`, and deploy.
 
 ---
 
