@@ -1,161 +1,135 @@
 # Drive Profit — Comprehensive QA & Security Audit Report
 
 **Audit Date:** 2026-11-28  
-**Production URL Audited (Read-Only):** `https://drive-profit-eight.vercel.app`  
-**Local Commit Baseline:** `74590c1` (`main`) + Phase 4 local security fixes & isolated E2E test suite (uncommitted)  
-**Scope:** End-to-end security review, isolated automated testing (Vitest + Playwright Chromium), and strictly read-only live production verification.
+**Production URL Audited:** `https://drive-profit-eight.vercel.app`  
+**Deployed Commit:** `d3f9568` (`main`) — live bundle `/assets/index-hil9nUL5.js`  
+**Active Signing Keypair:** `k2` (ECDSA P-256; decoded PEM SHA-256 prefix `b8f2ef3ac474`, SPKI SHA-256 prefix `17118323514a`)  
+**Scope:** Full codebase security audit, isolated automated testing (Vitest + Playwright Chromium), pre-launch `k1 → k2` signing key rotation verification, read-only live production checks, and controlled live `k2` production smoke testing.
 
 ---
 
 ## 1. Executive Summary & Readiness Score
 
-### Readiness Score: **8.0 / 10**
+### Readiness Score: **9.2 / 10** *(Upgraded from 8.0 / 10 following Phase 4/B deployment, `k2` rotation, and live production smoke test verification)*
 
 | Dimension | Score | Evidence |
-| --- | --- | --- |
-| Security Posture (RLS, CORS, Auth, Secrets) | 9.0 / 10 | Live RLS `401` across all 5 tables; live CORS blocks untrusted origins; live `/admin` API rejects unauthenticated/anon tokens (`401`); zero secrets in `src/`, live bundle, or Git history; Critical untracked `.textClipping` private-key file deleted locally. |
-| Isolated Functional & E2E Reliability | 9.5 / 10 | **26 / 26** automated tests passed (**18/18** Vitest + **8/8** Playwright Chromium E2E) covering licensing, offline verification, admin lifecycle, financial math, backup isolation, and mobile RTL. |
-| PWA & Production Infrastructure | 8.5 / 10 | HTTPS + HSTS, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, valid Arabic RTL manifest, live Service Worker registered with `NetworkOnly` Supabase rule, 0 console/page errors, 0 horizontal overflow on `390×844`. Missing `Content-Security-Policy` header. |
-| Live Write-Path Verification & Feature Parity | 5.0 / 10 | Live activation, duplicate-device `409`, admin login/reset/revoke were intentionally **not executed** against production per audit rules; Phase 4 local fixes are not yet deployed; **Guest Mode** is not implemented. |
-
-> **Important:** Because live write-path activation/admin lifecycle tests have not yet been executed against production and Phase 4 fixes are uncommitted/undeployed, the deployment is **not yet signed off for full commercial launch** until those remaining steps are completed.
+| --- | :---: | --- |
+| **Security Posture (RLS, CORS, Auth, Secrets, Key Rotation)** | 9.5 / 10 | Live RLS `401` on all 5 tables; live CORS allows production origin and omits `ACAO` on untrusted origins; live `/admin` API rejects unauthenticated/bogus/anon tokens (`401`); signing key rotated cleanly to `k2` with 64-char SHA-256 parity between Supabase and Vercel; zero secrets in code, live bundle, or Git history; untracked `.textClipping` deleted and `.gitignore` hardened. |
+| **Isolated Automated Coverage (Vitest + Playwright)** | 9.5 / 10 | **28 / 28** isolated automated tests passed (**18/18** Vitest + **10/10** Playwright Chromium E2E, including CSP-Report-Only compatibility tests across `dist/`, Recharts, CSV/JSON exports, and `/admin`). |
+| **Live Production Verification (`k2` End-to-End & PWA)** | 9.5 / 10 | Live `k2` activation (`HTTP 200`), cryptographic confirmation receipt signed by `k2` and rejected by old `k1`, true offline reload via live Workbox Service Worker + Web Crypto verification, second-browser duplicate rejection (`HTTP 409`), live online re-verification (`HTTP 200 valid: true`), `0` CSP violations, `0` console/page errors, `0` mobile `390×844` overflow. |
+| **Remaining Pre-Launch / V1 Items** | 8.3 / 10 | CSP is currently `Report-Only` (ready to evaluate for enforcement); live authenticated `/admin` UI mutations remain verified via isolated E2E + manual owner reset (not automated against production); **Guest Mode** is not implemented (deferred/blocked); multi-key zero-downtime rotation support is proposed for future rotations once customers onboard. |
 
 ---
 
-## 2. Clear Separation of Results: Isolated vs. Live Production
+## 2. Clear Separation of Results: Isolated / Mocked vs. Real Live Production
 
-### A. Isolated Local / Mock Environment Results (Executed)
+### A. Isolated Local / Mocked Automated Tests (Zero Production Requests)
 
-All license activation, duplicate-device, reset, revocation, restoration, and rate-limit tests ran exclusively in an isolated local environment (`https://qa-isolated.supabase.test` with ephemeral per-run ECDSA P-256 keys). Zero requests were sent to real Supabase during these suites.
+All destructive, rate-limit, and admin-mutation tests ran exclusively against an isolated local environment (`https://qa-isolated.supabase.test` with ephemeral per-run ECDSA P-256 keys).
 
 | Suite | Runner | Passed | Failed | Skipped | Duration |
 | --- | --- | :---: | :---: | :---: | :---: |
-| `src/__tests__/calculations.test.ts` | Vitest | 6 | 0 | 0 | 2ms |
-| `src/__tests__/persistence.test.ts` | Vitest | 3 | 0 | 0 | 22ms |
-| `src/__tests__/license.test.ts` | Vitest | 7 | 0 | 0 | 23ms |
-| `src/__tests__/admin.test.ts` | Vitest | 2 | 0 | 0 | 12ms |
-| `e2e/admin-flow.spec.ts` | Playwright (Chromium) | 2 | 0 | 0 | 18.3s |
-| `e2e/license-flow.spec.ts` | Playwright (Chromium) | 4 | 0 | 0 | 3.7s |
-| `e2e/core-pwa.spec.ts` | Playwright (Chromium) | 2 | 0 | 0 | 5.6s |
-| **Total Automated (Isolated)** | **Vitest + Playwright** | **26** | **0** | **0** | — |
+| `src/__tests__/calculations.test.ts` | Vitest | 6 | 0 | 0 | 4ms |
+| `src/__tests__/persistence.test.ts` | Vitest | 3 | 0 | 0 | 27ms |
+| `src/__tests__/license.test.ts` | Vitest | 7 | 0 | 0 | 24ms |
+| `src/__tests__/admin.test.ts` | Vitest | 2 | 0 | 0 | 19ms |
+| `e2e/admin-flow.spec.ts` | Playwright (Chromium) | 2 | 0 | 0 | 18.2s |
+| `e2e/core-pwa.spec.ts` | Playwright (Chromium) | 2 | 0 | 0 | 5.1s |
+| `e2e/csp-compat.spec.ts` | Playwright (Chromium) | 2 | 0 | 0 | 2.4s |
+| `e2e/license-flow.spec.ts` | Playwright (Chromium) | 4 | 0 | 0 | 5.9s |
+| **Total Automated (Isolated)** | **Vitest + Playwright** | **28** | **0** | **0** | — |
 
 - **TypeScript + Vite Production Build (`npm run build`)**: **Passed** (`0` TS errors; generated `dist/sw.js` and `dist/manifest.webmanifest`; 15 precached entries, 973.35 KiB).
-- **Post-Fix Secret Scan (Workspace, `dist/`, Git History)**: **Passed** (`WORKSPACE_SECRET_HITS: NONE`, `GIT_HISTORY_SECRET_HITS: NONE`).
+- **Full Secret Scan (Workspace, `dist/`, Git History)**: **Passed** (`WORKSPACE_AND_DIST_SECRET_HITS: NONE`, `GIT_HISTORY_SECRET_HITS: NONE`).
 
 ---
 
-### B. Live Production Read-Only Checks (`https://drive-profit-eight.vercel.app`)
+### B. Real Live Production Read-Only Security & Infrastructure Checks (`https://drive-profit-eight.vercel.app`)
 
-Strictly read-only probes executed with zero mutations, zero admin sign-in attempts, and zero QA license activations:
+Executed directly against the deployed Vercel frontend (`d3f9568`) and live Supabase production project after `k2` cutover:
 
-| Check | Status | Actual Live Production Result |
+| Live Production Read-Only Check | Status | Actual Live Evidence |
 | --- | :---: | --- |
-| Vercel SPA Routes (`/`, `/admin`) | **Passed** | Both return `HTTP 200` (`text/html; charset=utf-8`), no 404 on direct route load. |
-| HTTP Security Headers | **Passed** *(note CSP)* | `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`. No `Content-Security-Policy` header yet. |
-| Production JS Bundle Secret Scan (`/assets/index-CJC4B8rB.js`, 914 KB) | **Passed** | `sb_secret_`: `false`; `PRIVATE KEY`: `false`; `service_role`: `false`; `LICENSE_SIGNING_PRIVATE_KEY`: `false`; non-placeholder `DP-` keys: `0`; source map `.map`: `HTTP 403`. |
-| Direct Unauthenticated Supabase REST Access (RLS) | **Passed** | All 5 tables (`licenses`, `license_activations`, `admin_users`, `license_rate_limits`, `license_audit_logs`) returned `HTTP 401` (`42501 permission denied`). |
-| Edge Function CORS Preflight (`OPTIONS`) — Trusted Origin | **Passed** | `activate-license`, `verify-license`, `admin-licenses` all returned `HTTP 200`, `Access-Control-Allow-Origin: https://drive-profit-eight.vercel.app`, `Vary: Accept-Encoding, Origin`. |
-| Edge Function CORS Preflight (`OPTIONS`) — Untrusted Origin (`https://evil-untrusted.example`) | **Passed** | All 3 Edge Functions omitted `Access-Control-Allow-Origin` (`null`) with `Vary: Accept-Encoding, Origin`, confirming `ALLOWED_ORIGIN` is properly restricted (not wildcard `*`). |
-| Unauthenticated `POST /functions/v1/admin-licenses` | **Passed** | No auth header → `HTTP 401 UNAUTHORIZED`; bogus Bearer JWT → `HTTP 401 UNAUTHORIZED`; public anon key as Bearer → `HTTP 401 UNAUTHORIZED`. |
-| PWA Manifest (`/manifest.webmanifest`) & Icons | **Passed** | `HTTP 200` (`application/manifest+json`), `lang: "ar"`, `dir: "rtl"`, `display: "standalone"`, 3 icons (`192`, `512`, `maskable`), icon PNGs return `HTTP 200`. |
-| Service Worker (`/sw.js`) & Live Registration | **Passed** | `HTTP 200` (`Cache-Control: public, max-age=0, must-revalidate`), includes `NetworkOnly` rule for Supabase APIs; passive Chromium load confirmed `swRegistered: true`. |
-| Live Browser Passive Render (Desktop & Mobile `390×844`) | **Passed** | Arabic `lang="ar" dir="rtl"`, activation gate renders cleanly on `/` with `hasUnconfiguredWarning: false`, `/admin` shows owner login without leaking dashboard controls, `0` console/page errors, `0` horizontal overflow on `390×844` (`scrollWidth: 390`). |
-| Live Production Guest Mode Presence Check | **Blocked (Not Implemented)** | Confirmed absent from both production JS bundle and live UI (`hasGuestButton: false`). |
+| Vercel SPA Routes (`/`, `/admin`, `/manifest.webmanifest`, `/sw.js`) | **Passed** | All returned `HTTP 200`. |
+| HTTP Security Headers | **Passed** | `Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and `Content-Security-Policy-Report-Only` present on all routes. |
+| Production JS Bundle Secret Scan (`/assets/index-hil9nUL5.js`) | **Passed** | `sb_secret_`: `false`; `PRIVATE KEY`: `false`; `service_role`: `false`; source map `.map`: `HTTP 403`. |
+| `k2` Public-Key Parity (Vercel Bundle ↔ `k2` Metadata ↔ Supabase Secret) | **Passed** | Exact 64-char SHA-256 match across decoded PEM (`b8f2ef3ac474...` — matches Supabase `LICENSE_SIGNING_PUBLIC_KEY`), escaped single-line PEM (`6699329d0022...`), and SPKI base64 body (`17118323514a...`). |
+| Supabase Edge Functions Active Status | **Passed** | `activate-license` (v20), `verify-license` (v15), `admin-licenses` (v16) all `ACTIVE` with `verify_jwt: false`. `ALLOWED_ORIGIN` and `RATE_LIMIT_SALT` digests verified unchanged. |
+| Direct Unauthenticated Supabase REST Access (RLS) | **Passed** | All 5 tables (`licenses`, `license_activations`, `admin_users`, `license_rate_limits`, `license_audit_logs`) returned **`HTTP 401`** (`42501 permission denied`). |
+| Edge Function CORS Preflight (`OPTIONS`) | **Passed** | All 3 Edge Functions returned `Access-Control-Allow-Origin: https://drive-profit-eight.vercel.app` for the trusted origin and omitted `ACAO` (`null`) for an untrusted origin. |
+| Unauthenticated `POST /functions/v1/admin-licenses` | **Passed** | Missing auth header, bogus Bearer JWT, and public anon key as Bearer all returned **`HTTP 401 {"ok":false,"code":"UNAUTHORIZED"}`**. |
+| PWA Manifest, Service Worker & Mobile RTL (`390×844`) | **Passed** | Manifest valid (`ar`, `rtl`, `standalone`, 3 icons); `/sw.js` enforces `NetworkOnly` for Supabase and `max-age=0, must-revalidate`; live SW registers (`swRegistered: true`); `0` horizontal overflow on `390×844`; `0` console/page/CSP errors. |
 
 ---
 
-### C. Failed, Blocked & Not-Executed Summary
+### C. Real Live Production Controlled `k2` Smoke Test (Dedicated QA License Only)
+
+Executed in real Chromium browsers against `https://drive-profit-eight.vercel.app` using **only** the dedicated QA license (after owner manual reset via `/admin`):
+
+| Step | Live Production Test | Status | Verified Production Evidence |
+| :---: | --- | :---: | --- |
+| **1–2** | Browser 1 Activation & `k2` Receipt Issuance | **Passed (Production)** | `POST /functions/v1/activate-license` → **`HTTP 200`** (`ok: true`, `plan: "lifetime"`). Dashboard unlocked (`لوحة التحكم المالية`), Service Worker controlling (`swControlled: true`), receipt persisted locally, **cryptographically verified against `k2` public key (`true`) and rejected by old `k1` public key (`true`)**. |
+| **3–4** | True Offline Disconnect & Reload (Browser 1) | **Passed (Production)** | With network completely offline (`setOffline(true)`), full reload succeeded from live Workbox Service Worker + local Web Crypto `k2` verification (`dashboardVisibleOffline: true`, `offlineBannerVisible: true`, Activation Screen absent). |
+| **5** | Duplicate Activation Rejection (Isolated Browser 2) | **Passed (Production)** | Fresh isolated Browser 2 received **`HTTP 409`** (`code: "ALREADY_USED_ON_OTHER_DEVICE"`), displayed the Arabic conflict alert, and stored no receipt. |
+| **6** | Online Re-Verification (Browser 1 Reconnected) | **Passed (Production)** | Clicking **تحقق من الترخيص الآن** in Settings hit `POST /functions/v1/verify-license` → **`HTTP 200`** (`valid: true`, `status: "active"`, `plan: "lifetime"`) with Arabic success toast visible. |
+| **—** | Live Runtime & CSP-Report-Only Telemetry | **Passed (Production)** | **`CSP_VIOLATIONS: NONE`**, **`CONSOLE_ERRORS: NONE`**, **`PAGE_ERRORS: NONE`** across Activation, Dashboard (with live Recharts), Offline Reload, and Settings. |
+
+---
+
+### D. Failed, Blocked & Not-Executed Summary
 
 - **Failed Tests:** `0`
 - **Blocked Tests:**
-  - **Guest Mode** (all test cases): Feature is not implemented in the codebase (`main`, `74590c1`) or in the live production deployment.
-- **Not Executed (By Explicit Audit Rule — Require Separate Approval):**
-  - Live production activation using the dedicated QA license.
-  - Live production duplicate-device `409` check using the dedicated QA license.
-  - Live production owner sign-in, license generation, edit, device reset, revocation, and restoration at `https://drive-profit-eight.vercel.app/admin`.
-  - Live production rate-limit `429` exhaustion test (would temporarily block the tester IP for 30 minutes).
+  - **Guest Mode** (`TC-036`): Not implemented in the codebase (`d3f9568`) or live production (`hasGuestButton: false`).
+- **Intentionally Not Executed Against Production (Covered in Isolated E2E Instead):**
+  - Automated live admin sign-in, license generation, revocation, and restoration on production (owner manually verified `/admin` device reset; full admin lifecycle is covered by `e2e/admin-flow.spec.ts` and `src/__tests__/admin.test.ts`).
+  - Live production rate-limit `429` exhaustion (would temporarily block the tester IP for 30 minutes; covered in `e2e/license-flow.spec.ts` and `src/__tests__/license.test.ts`).
 
 ---
 
-## 3. Security Issues & Bug Classification
+## 3. Security Findings & Resolution Status
 
 ### Critical
-1. **[FIXED LOCALLY] Untracked Private Signing Key File in Repository Root**
-   - **Finding:** `Pasted 2026-11-28 at 12.44.23 PM.textClipping` was present in the project root containing `LICENSE_SIGNING_PRIVATE_KEY` and a PEM private key block. It was not committed to Git, but `*.textClipping` was not ignored in `.gitignore`.
-   - **Resolution Applied (Phase 4):** Permanently deleted the file and added `*.textClipping` to `.gitignore`.
-   - **Remaining Action:** Assess whether the file was synced to iCloud Drive or Time Machine; if exposure is possible, plan zero-downtime key rotation (see Section 4).
+1. **[RESOLVED]** Untracked local macOS `.textClipping` file containing `k1` private key deleted; `*.textClipping` added to `.gitignore`; active signing key cleanly rotated from `k1` to `k2` across Supabase Secrets and Vercel with full 64-char SHA-256 verification and live smoke test proof.
 
 ### High
-2. **[FIXED LOCALLY — PENDING DEPLOY] Frontend PEM Parser Did Not Strip Outer Quotes / Escaped CRLF**
-   - **Finding:** `src/license/receiptCrypto.ts` lacked quote stripping (`^["']|["']$`) and `\\r\\n` normalization, unlike the backend `crypto.ts`. Quoted `VITE_LICENSE_PUBLIC_KEY` env values could break offline signature verification.
-   - **Resolution Applied (Phase 4):** Hardened `src/license/receiptCrypto.ts` and verified via both Vitest unit tests and Playwright E2E (passing a quoted+escaped public key to Vite). Needs deployment to Vercel.
-3. **[BLOCKED / FEATURE GAP] Guest Mode Missing**
-   - **Finding:** Listed in QA requirements, but not implemented in source or live production.
-   - **Recommendation:** Decide whether Guest Mode is required for v1 launch; if so, design its isolation boundary so Guest Mode cannot bypass license enforcement for full features.
+2. **[RESOLVED & DEPLOYED]** Frontend PEM parser ([src/license/receiptCrypto.ts](file:///Users/khaled/RiderProjects/DRIVE_PROFIT/src/license/receiptCrypto.ts)) hardened to strip wrapping quotes and escaped CRLF/newlines; verified in unit tests, Playwright E2E, and live production deployment `d3f9568`.
+3. **[BLOCKED / PRODUCT DECISION]** Guest Mode is not implemented. Confirm whether v1 ships without Guest Mode or if it should be designed and scoped for a future release.
 
 ### Medium
-4. **[FIXED LOCALLY — PENDING DEPLOY] Diagnostic Logging & Error Code Drift in Edge Functions**
-   - **Finding:** Uncommitted local changes in `supabase/functions/_shared/crypto.ts` logged `PEM diagnostic` via `console.error` on every sign/verify call, and `admin-licenses/index.ts` logged `user.id` / raw DB errors and returned internal codes (`AUTH_QUERY_FAILED`, `OWNER_NOT_FOUND`).
-   - **Resolution Applied (Phase 4):** Removed diagnostic `console.error` calls and restored standard `SERVER_ERROR` (`500`) and `FORBIDDEN` (`403`) codes. Needs Edge Function re-deployment if those uncommitted changes were previously deployed.
-5. **[OPEN] Missing `Content-Security-Policy` (CSP) Header in `vercel.json`**
-   - **Finding:** Live deployment sets `HSTS`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy`, but has no `Content-Security-Policy` header to mitigate XSS risks against `localStorage` receipts.
-   - **Recommendation:** Add a strict CSP header in `vercel.json` restricting `default-src 'self'`, `connect-src 'self' https://<project-ref>.supabase.co`, `font-src 'self' https://fonts.gstatic.com`, `style-src 'self' 'unsafe-inline' https://fonts.googleapis.com`.
-6. **[OPEN — INHERENT TO OFFLINE-FIRST DESIGN] Offline Revocation Propagation Window**
-   - **Finding:** An activated device kept permanently offline continues passing local ECDSA verification until it reconnects online (checked on `online` event, every 24h, or manually in Settings).
-   - **Recommendation:** Document clearly in customer terms; optionally add a configurable max-offline grace window (e.g., 30 days) only if business requirements outweigh indefinite offline usability.
-7. **[OPEN] Single Public Key Coupling (No Key Rotation Mechanism Yet)**
-   - **Finding:** Receipts carry no `kid` field and both frontend and `verify-license` verify against a single public key. Rotating keys directly would invalidate existing customer receipts offline. See Section 4 for the safe migration proposal.
+4. **[RESOLVED & DEPLOYED]** Removed diagnostic `PEM diagnostic` and `user.id` console logs from Edge Functions (`_shared/crypto.ts`, `admin-licenses/index.ts`) and redeployed all 3 functions (`v20`/`v15`/`v16`).
+5. **[IN PROGRESS — REPORT-ONLY LIVE]** `Content-Security-Policy-Report-Only` deployed in `vercel.json` and observed with `0` violations in both isolated E2E and live smoke testing. Ready for final pre-enforcement checks (see Section 4).
+6. **[BY DESIGN — DOCUMENTED]** Offline revocation propagation window: offline-first receipts continue working offline until the device next connects online (24h background check, reconnect event, or manual Settings check).
+7. **[DEFERRED FOR FUTURE ROTATIONS]** Single public-key coupling (`v: 1` payload has no `kid`). Safe because `k2` rotation completed pre-launch with 0 paying customers; implement Stage 1 multi-key support (Section 5) before any future post-launch rotation.
 
 ### Low
-8. **[FIXED LOCALLY] `.env.example` & `supabase/.temp/` Hygiene**
-   - **Resolution Applied (Phase 4):** Restored `.env.example` to placeholders only and added `supabase/.temp/` to `.gitignore`.
-9. **[OPEN] Main JS Bundle Size (~927 KB minified / 257 KB gzipped)**
-   - **Recommendation:** Route-level `React.lazy()` code splitting (especially for Recharts charts and `/admin`) will improve first-load performance on mobile cellular networks.
+8. **[RESOLVED]** `.env.example` sanitized to placeholders only; `supabase/.temp/` added to `.gitignore`.
+9. **[OPEN — PERFORMANCE]** Main JS bundle is ~914 KB minified (~257 KB gzipped); route-level `React.lazy()` code splitting (Recharts, `/admin`) is recommended as a post-launch optimization.
 
 ---
 
-## 4. Technical Proposal: Safe Zero-Downtime Signing Key Rotation (Not Implemented Yet)
+## 4. CSP-Report-Only Review & Enforcement Recommendation
 
-### Why Naive Key Rotation Is Dangerous
-Currently, offline activation receipts have format:
-```json
-{ "v": 1, "licenseId": "...", "keyPrefix": "DP-XXXX", "deviceId": "dev_...", "plan": "lifetime", "issuedAt": "..." }
-```
-- There is **no `kid` (Key ID)** in the payload.
-- Both `src/license/receiptCrypto.ts` (`VITE_LICENSE_PUBLIC_KEY`) and `supabase/functions/verify-license/index.ts` (`LICENSE_SIGNING_PUBLIC_KEY`) validate against **only one** public key.
-- **Risk:** If `LICENSE_SIGNING_PRIVATE_KEY` and `VITE_LICENSE_PUBLIC_KEY` are replaced directly, every already-activated customer who receives the new PWA bundle will fail `verifyOfflineReceipt()`, have their receipt treated as corrupted and cleared, and be locked out at the Activation Screen until they have internet access and re-enter their key.
+### Observed `Content-Security-Policy-Report-Only` Results
+- **Isolated Production-Dist & Full-App E2E (`e2e/csp-compat.spec.ts`)**: **`0` violations** across built `dist/` (`/` & `/admin`), Activation, Dashboard (Recharts), Reports (CSV `blob:` export), Settings (JSON `blob:` backup), Supabase requests, and authenticated `/admin`.
+- **Live Production (`https://drive-profit-eight.vercel.app`)**: **`0` violations** across passive `/` & `/admin`, live `k2` Activation, live Dashboard (Recharts), live Offline Reload (Workbox SW), and live Settings (`verify-license`).
 
-### Proposed Zero-Downtime Migration Architecture
-
-1. **Receipt Schema Evolution (Backward Compatible)**:
-   - Extend `ActivationReceiptPayload` with an optional `kid?: string` (`'k2'`, `'k3'`, etc.). Existing receipts without `kid` remain valid (`v: 1`) and map to legacy key `'k1'`.
-2. **Multi-Key Verification Set (Frontend & Backend)**:
-   - Support a JSON map or dual env vars:
-     - Frontend: `VITE_LICENSE_PUBLIC_KEY` (active key `k2`) + optional `VITE_LICENSE_LEGACY_PUBLIC_KEY` (retiring key `k1`).
-     - Edge Function `verify-license`: `LICENSE_SIGNING_PUBLIC_KEY` (`k2`) + optional `LICENSE_SIGNING_LEGACY_PUBLIC_KEY` (`k1`) + `LICENSE_SIGNING_PRIVATE_KEY` (`k2`).
-   - Verification tries the primary key first; if verification fails (or `kid` indicates legacy), falls back to the legacy public key.
-3. **Silent Background Receipt Upgrade (Auto-Migration)**:
-   - When `verify-license` validates an active, non-revoked device whose receipt was signed by `k1` (`!payload.kid || payload.kid !== activeKid`), `verify-license` signs a fresh receipt with `k2` and returns `{ valid: true, status: 'active', refreshedReceipt: '...' }`.
-   - `LicenseService.verifyOnlineBackground()` verifies `refreshedReceipt` against the primary public key and transparently replaces `localStorage['drive-profit-license-receipt-v1']` — **zero user interaction required**.
-4. **Phased Rollout & Rollback Plan**:
-   - **Step 1 (Code Deploy — No Rotation Yet):** Deploy multi-key verification + silent re-issuance code to Supabase Edge Functions and Vercel while still signing with `k1`.
-   - **Step 2 (Generate `k2` & Switch Signer):** Generate `k2` locally via `generate-signing-keys.mjs`. Set `LICENSE_SIGNING_LEGACY_PUBLIC_KEY` & `VITE_LICENSE_LEGACY_PUBLIC_KEY` to `k1` public key; set `LICENSE_SIGNING_PRIVATE_KEY`, `LICENSE_SIGNING_PUBLIC_KEY`, and `VITE_LICENSE_PUBLIC_KEY` to `k2`. Redeploy Vercel so PWA clients get both public keys.
-   - **Step 3 (Observe Adoption):** Track `license_activations.last_verified_at` (and optionally add a `receipt_kid` column to `license_activations`) to verify active customers have silently upgraded to `k2`.
-   - **Step 4 (Retire `k1`):** Remove `*_LEGACY_PUBLIC_KEY` once all active devices have migrated (or immediately if `k1` is confirmed compromised — accepting that legacy offline devices must re-activate once online).
-   - **Rollback:** During Steps 2–3, rolling back requires only restoring `k1` as the active signer while keeping `k2` in the legacy slot; no database migration rollback is needed.
-
-### Risks & Trade-Offs of Key Rotation
-- **Compromise vs. Continuity Trade-Off:** While `k1` remains in `VITE_LICENSE_LEGACY_PUBLIC_KEY`, an attacker who actually obtained the `k1` private key could still forge offline-only receipts (though they would still fail online `verify-license` if not backed by a real DB row). If confirmed compromise occurs, skip the long grace window and retire `k1` immediately (existing users can re-activate idempotently on their same `deviceId` without losing Dexie data).
-- **PWA Update Lag:** Devices running an older cached Service Worker won't recognize `k2` until the PWA updates; therefore, **Step 1 (deploying multi-key frontend) should precede Step 2 (switching active signer)** if existing devices are already in the field.
+### Recommendation Before Switching to Enforcing `Content-Security-Policy`
+1. **Manual 2-Minute Live Observation (Before Flipping)**:
+   - Open `https://drive-profit-eight.vercel.app/admin` in Chrome DevTools (Console tab), sign in as owner, load the license list, and confirm `0` CSP-Report-Only messages appear.
+   - Test a CSV export and JSON backup download in **iPhone Safari** and **Android Chrome** with the live `Report-Only` header to confirm mobile browsers report zero issues with `blob:` downloads or Workbox font caching.
+2. **Tighten `connect-src` When Promoting to Enforcing**:
+   - Currently `connect-src` uses `https://*.supabase.co`. When promoting to enforcing `Content-Security-Policy`, consider narrowing `https://*.supabase.co` to your exact production Supabase origin (`https://<project-ref>.supabase.co`) so even another Supabase project cannot be used as an exfiltration target.
+3. **Promotion Step (Requires Your Approval)**:
+   - In `vercel.json`, rename the header key from `Content-Security-Policy-Report-Only` to `Content-Security-Policy` (keep all directives identical, plus optional narrowed Supabase host), re-run `npm run test:e2e`, and deploy.
 
 ---
 
-## 5. Recommended Next Steps (Awaiting Your Approval)
+## 5. Technical Proposal: Zero-Downtime Signing Key Rotation (For Future Post-Launch Rotations)
 
-1. Review `git diff` for all Phase 4 changes (`receiptCrypto.ts`, `crypto.ts`, `admin-licenses/index.ts`, `.gitignore`, `.env.example`, `vite.config.ts`, `e2e/*`).
-2. Decide whether to:
-   - Add CSP headers to `vercel.json`.
-   - Implement Stage 1 of the zero-downtime key-rotation proposal (and decide whether `k1` needs rotation).
-   - Implement Guest Mode or explicitly defer it from v1.
-3. Commit and deploy updated frontend & Edge Functions once approved.
-4. Run a controlled live smoke test with the dedicated QA license (and confirm when/whether to reset it afterward via `/admin`).
+*Not implemented yet — preserved here for any future post-launch rotation (`k2 → k3`) after paying customers are active.*
+
+1. **Backward-Compatible `kid` Field**: Add optional `kid?: string` to `ActivationReceiptPayload`; existing `k2` receipts omit `kid` and map to the legacy key slot.
+2. **Multi-Key Verification**: Support `VITE_LICENSE_PUBLIC_KEY` + `VITE_LICENSE_LEGACY_PUBLIC_KEY` (frontend) and `LICENSE_SIGNING_PUBLIC_KEY` + `LICENSE_SIGNING_LEGACY_PUBLIC_KEY` (`verify-license`).
+3. **Silent Background Upgrade**: When `verify-license` verifies an active device holding a legacy receipt, it re-signs and returns `refreshedReceipt` with the new active key, which the client stores transparently in `localStorage`.
+4. **Sequencing**: Deploy Stage 1 multi-key frontend & Edge Functions *before* switching the active signing private key so cached PWAs never reject newly issued receipts.
