@@ -9,9 +9,10 @@
 
 **Drive Profit** is a production Arabic RTL Progressive Web Application (PWA) built for ride-hailing drivers (such as inDrive drivers in Egypt) to calculate real trip profitability before accepting offers, track deadhead (empty return) movements, measure full-to-full fuel consumption, manage maintenance schedules, and generate weekly/monthly financial reports.
 
-- **Live Deployment:** [https://drive-profit-eight.vercel.app](https://drive-profit-eight.vercel.app)
+- **Live Demo:** [https://drive-profit-eight.vercel.app](https://drive-profit-eight.vercel.app) *(protected by single-device lifetime license activation; see the isolated QA screenshots below for a full visual walkthrough)*
 - **Primary UI Language & Locale:** Arabic (`dir="rtl"`), Egyptian Pound (`EGP`), Kilometers (`KM`), Egypt date formatting
-- **Key Documentation:** [Architecture](ARCHITECTURE.md) · [Security](SECURITY.md) · [Supabase Setup](supabase/README.md) · [QA Report](QA_REPORT.md) · [Test Cases](TEST_CASES.md)
+- **Explore:** [Features](#implemented-features) · [Screenshots](#screenshots) · [Architecture](#architecture-overview) · [Tech Stack](#tech-stack) · [Security](#security-architecture) · [Installation](#local-installation--environment-setup) · [Testing](#testing) · [Limitations](#known-limitations--roadmap)
+- **Deep-Dive Docs:** [ARCHITECTURE.md](ARCHITECTURE.md) · [SECURITY.md](SECURITY.md) · [Supabase Setup](supabase/README.md) · [QA Report](QA_REPORT.md) · [Test Cases](TEST_CASES.md)
 
 ---
 
@@ -56,13 +57,35 @@ Drive Profit solves this with an **offline-first financial core** backed by immu
 
 ## Screenshots
 
-*Application screenshots are not yet committed to this repository. Once captured from an isolated QA environment (with no real license keys or customer data), this section will showcase:*
-- Desktop Financial Dashboard (Dark RTL)
-- Trip Profitability Calculator & Offer Comparison
-- Trip Details & Linked Empty Movements
-- Mobile RTL View (`390×844`)
-- Lifetime License Activation Screen
-- Owner Admin Dashboard (`/admin`)
+*All screenshots below are genuine captures of the running application taken in the isolated QA environment using fictional Cairo sample data and ephemeral test keys (no real license keys, customer records, emails, or production credentials).*
+
+### Desktop Financial Dashboard (Dark RTL)
+
+![Drive Profit Desktop Dashboard (Dark RTL)](docs/screenshots/dashboard-dark.png)
+
+### Core Financial & Vehicle Modules
+
+| Trip Profitability Calculator & Offer Comparison | Paid Trips List & Filters |
+| :---: | :---: |
+| ![Trip Profitability Calculator](docs/screenshots/calculator.png) | ![Paid Trips List](docs/screenshots/trips-list.png) |
+
+| Trip Details & Linked Empty Movements | Full-to-Full Fuel Tracking & Analytics |
+| :---: | :---: |
+| ![Trip Details and Linked Empty Movements](docs/screenshots/trip-detail.png) | ![Fuel Tracking and Consumption Analytics](docs/screenshots/fuel-tracking.png) |
+
+| Maintenance Reminders & History | Monthly & Weekly Financial Reports (CSV Export) |
+| :---: | :---: |
+| ![Maintenance Management](docs/screenshots/maintenance.png) | ![Financial Reports](docs/screenshots/reports.png) |
+
+### Licensing, Owner Admin & Mobile RTL Experience
+
+| Lifetime License Activation Gate | Owner-Only Admin Dashboard (`/admin`) |
+| :---: | :---: |
+| ![Lifetime License Activation Screen](docs/screenshots/license-activation.png) | ![Owner Admin Dashboard](docs/screenshots/admin-dashboard.png) |
+
+| Mobile RTL Layout (`390×844`, Zero Horizontal Overflow) |
+| :---: |
+| ![Mobile RTL Layout](docs/screenshots/mobile-rtl.png) |
 
 ---
 
@@ -212,7 +235,7 @@ Executes **10 Chromium E2E tests across 4 specs** (`e2e/`) against a local Vite 
 
 ### Current Limitations
 - **Offline Revocation Window:** Because activated devices verify receipts locally offline, license revocations or device resets take effect on a previously bound device the next time it reconnects online.
-- **Browser Storage Eviction:** Clearing Safari/Chrome website data removes both the local receipt and `deviceId`, requiring an owner device reset in `/admin` before reactivating on that browser.
+- **Browser-Generated `deviceId` & Storage Eviction:** `deviceId` (`dev_<uuid>`) is a browser-generated local identifier stored in `localStorage` rather than a hardware-backed identity. Clearing Safari/Chrome website data removes both the local receipt and `deviceId`, requiring an owner device reset in `/admin` before reactivating on that browser.
 - **Bundle Size:** The main JS chunk is approximately **914–928 KB minified** (approximately **257 KB gzipped**; observed at `914.20 KB` on Vercel production builds and `927.53 KB` on local builds due to build-environment output variation) because Recharts and `/admin` are not yet code-split.
 - **CSP Mode:** Currently deployed as `Content-Security-Policy-Report-Only` (0 violations observed in E2E and live smoke tests) pending final mobile Safari/Chrome & `/admin` observation before enforcing.
 - **Single Active Public Key:** Receipt payload `v: 1` currently verifies against a single public key (zero-downtime multi-key rotation is designed but not yet implemented).
