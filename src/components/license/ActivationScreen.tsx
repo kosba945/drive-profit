@@ -10,16 +10,20 @@ import {
   Loader2,
   Sun,
   Moon,
+  Clock,
+  Download,
 } from 'lucide-react';
 import { useLicense } from '../../context/LicenseContext';
 import { useTheme } from '../../context/ThemeContext';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
-import { normalizeLicenseKey } from '../../license/receiptCrypto';
+import { normalizeActivationInput } from '../../license/receiptCrypto';
+import { exportDatabaseToJson, triggerJsonDownload } from '../../db/backup';
+import { formatCairoDateTime } from '../../utils/formatters';
 import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 
 export const ActivationScreen: React.FC = () => {
-  const { status, deviceId, noticeMessage, isConfigured, activate } = useLicense();
+  const { status, expiresAt, deviceId, noticeMessage, isConfigured, activate } = useLicense();
   const { theme, toggleTheme } = useTheme();
   const { isOnline } = usePwaInstall();
 
@@ -27,6 +31,10 @@ export const ActivationScreen: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [backupMessage, setBackupMessage] = useState<string | null>(null);
+
+  const isExpired = status === 'expired';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,7 +43,7 @@ export const ActivationScreen: React.FC = () => {
 
     const trimmed = licenseKey.trim();
     if (!trimmed) {
-      setError('يرجى إدخال مفتاح التفعيل.');
+      setError('يرجى إدخال مفتاح التفعيل أو كود العرض.');
       return;
     }
 
@@ -57,6 +65,21 @@ export const ActivationScreen: React.FC = () => {
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
       // ignore clipboard errors
+    }
+  };
+
+  const handleExportBackup = async () => {
+    if (exportingBackup) return;
+    setExportingBackup(true);
+    setBackupMessage(null);
+    try {
+      const json = await exportDatabaseToJson();
+      triggerJsonDownload(json);
+      setBackupMessage('تم تصدير النسخة الاحتياطية لبياناتك بنجاح.');
+    } catch {
+      setBackupMessage('تعذر تصدير النسخة الاحتياطية حالياً.');
+    } finally {
+      setExportingBackup(false);
     }
   };
 
@@ -107,11 +130,47 @@ export const ActivationScreen: React.FC = () => {
             </div>
           )}
 
-          {(status === 'revoked' || noticeMessage) && !error && (
-            <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-2.5 text-xs font-semibold text-rose-700 dark:text-rose-300">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{noticeMessage || 'تم إلغاء الترخيص على هذا الجهاز.'}</span>
+          {isExpired ? (
+            <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/35 space-y-3">
+              <div className="flex items-start gap-2.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                <div className="space-y-1">
+                  <div className="font-extrabold text-sm">انتهت صلاحية الترخيص الترويجي</div>
+                  <p className="font-normal leading-relaxed">
+                    انتهت الحملة الترويجية في{' '}
+                    <strong>
+                      {expiresAt ? formatCairoDateTime(expiresAt) : '٢ مارس ٢٠٢٧، ١١:٥٩:٥٩ م'}
+                    </strong>{' '}
+                    (توقيت القاهرة). جميع رحلاتك وسجلاتك محفوظة بأمان على جهازك ولم يتم حذف أي
+                    بيانات.
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                fullWidth
+                disabled={exportingBackup}
+                onClick={handleExportBackup}
+              >
+                <Download className="w-4 h-4" />
+                {exportingBackup ? 'جاري التصدير...' : 'تصدير نسخة احتياطية من بياناتك (JSON)'}
+              </Button>
+              {backupMessage && (
+                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 text-center">
+                  {backupMessage}
+                </p>
+              )}
             </div>
+          ) : (
+            (status === 'revoked' || noticeMessage) &&
+            !error && (
+              <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-2.5 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{noticeMessage || 'تم إلغاء الترخيص على هذا الجهاز.'}</span>
+              </div>
+            )
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -120,7 +179,7 @@ export const ActivationScreen: React.FC = () => {
                 htmlFor="license-key-input"
                 className="block text-sm font-bold text-slate-800 dark:text-slate-100 mb-2"
               >
-                مفتاح التفعيل
+                {isExpired ? 'أدخل مفتاح ترخيص مدى الحياة للاستمرار' : 'مفتاح التفعيل أو كود العرض'}
               </label>
               <div className="relative">
                 <KeyRound className="w-5 h-5 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -139,12 +198,17 @@ export const ActivationScreen: React.FC = () => {
                   }}
                   onBlur={() => {
                     if (licenseKey.trim()) {
-                      setLicenseKey(normalizeLicenseKey(licenseKey));
+                      setLicenseKey(normalizeActivationInput(licenseKey));
                     }
                   }}
                   className="w-full rounded-xl bg-slate-50 dark:bg-navy-950/90 border border-slate-300 dark:border-navy-700 focus:border-emerald-500 focus:ring-4 focus:ring-emerald-500/20 pr-11 pl-4 py-3 text-center font-mono text-base font-bold tracking-widest text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none transition-all"
                 />
               </div>
+              {!isExpired && (
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  يدعم مفاتيح مدى الحياة (<span dir="ltr" className="font-mono">DP-XXXX-XXXX-XXXX</span>) وأكواد العروض الترويجية النشطة.
+                </p>
+              )}
               {error && (
                 <p
                   role="alert"

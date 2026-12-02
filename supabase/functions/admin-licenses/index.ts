@@ -1,13 +1,24 @@
-
 import { getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
 import { generateLicenseKey, sha256Hex } from '../_shared/crypto.ts';
 import { createSupabaseAdminClient } from '../_shared/supabaseAdmin.ts';
 
-type AdminAction = 'list' | 'generate' | 'update' | 'revoke' | 'restore' | 'reset_device';
+type AdminAction =
+  | 'list'
+  | 'generate'
+  | 'update'
+  | 'revoke'
+  | 'restore'
+  | 'reset_device'
+  | 'list_campaigns'
+  | 'toggle_campaign'
+  | 'list_campaign_activations';
 
 interface AdminRequestBody {
   action?: AdminAction;
   licenseId?: string;
+  campaignId?: string;
+  isEnabled?: boolean;
+  planFilter?: 'lifetime' | 'promotional' | 'all';
   customerName?: string;
   customerContact?: string;
   notes?: string;
@@ -73,7 +84,8 @@ Deno.serve(async (req: Request) => {
     const action = body.action;
 
     if (action === 'list') {
-      const { data: licenses, error: listErr } = await supabase
+      const planFilter = body.planFilter ?? 'lifetime';
+      let query = supabase
         .from('licenses')
         .select(
           `
@@ -82,6 +94,8 @@ Deno.serve(async (req: Request) => {
           plan,
           status,
           max_devices,
+          campaign_id,
+          expires_at,
           customer_name,
           customer_contact,
           notes,
@@ -100,6 +114,12 @@ Deno.serve(async (req: Request) => {
         `
         )
         .order('created_at', { ascending: false });
+
+      if (planFilter === 'lifetime' || planFilter === 'promotional') {
+        query = query.eq('plan', planFilter);
+      }
+
+      const { data: licenses, error: listErr } = await query;
 
       if (listErr) {
         console.error('admin list error:', listErr);
@@ -147,7 +167,6 @@ Deno.serve(async (req: Request) => {
         metadata: { keyPrefix, customerName, customerContact },
       });
 
-      // Plaintext key is returned ONCE upon generation and never stored in DB
       return jsonResponse(req, {
         ok: true,
         licenseKey: plaintextKey,
@@ -192,11 +211,13 @@ Deno.serve(async (req: Request) => {
       }
       const nowIso = new Date().toISOString();
 
+      // NOTE: Revoking a promotional license intentionally does NOT decrement
+      // promotional_campaigns.activations_count and does NOT delete promotional_campaign_claims.
       const { data: revokedRow, error: revErr } = await supabase
         .from('licenses')
         .update({ status: 'revoked', revoked_at: nowIso })
         .eq('id', body.licenseId)
-        .select('id')
+        .select('id, plan, campaign_id')
         .maybeSingle();
 
       if (revErr) {
@@ -216,7 +237,7 @@ Deno.serve(async (req: Request) => {
         license_id: body.licenseId,
         actor,
         event_type: 'revoked',
-        metadata: {},
+        metadata: { plan: revokedRow.plan, campaignId: revokedRow.campaign_id ?? undefined },
       });
 
       return jsonResponse(req, { ok: true });
@@ -225,6 +246,32 @@ Deno.serve(async (req: Request) => {
     if (action === 'restore') {
       if (!isUuid(body.licenseId)) {
         return jsonResponse(req, { ok: false, code: 'INVALID_REQUEST' }, 400);
+      }
+
+      const { data: existingLic, error: checkErr } = await supabase
+        .from('licenses')
+        .select('id, plan')
+        .eq('id', body.licenseId)
+        .maybeSingle();
+
+      if (checkErr) {
+        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+      }
+      if (!existingLic) {
+        return jsonResponse(req, { ok: false, code: 'NOT_FOUND' }, 404);
+      }
+
+      // Revoked promotional licenses cannot be restored and never release or reclaim campaign slots
+      if (existingLic.plan === 'promotional') {
+        return jsonResponse(
+          req,
+          {
+            ok: false,
+            code: 'PROMO_RESTORE_NOT_SUPPORTED',
+            message: 'لا يمكن استعادة التراخيص الترويجية الملغاة.',
+          },
+          400
+        );
       }
 
       const { data: restoredRow, error: resErr } = await supabase
@@ -259,7 +306,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: existingLic, error: licCheckErr } = await supabase
         .from('licenses')
-        .select('id')
+        .select('id, plan')
         .eq('id', body.licenseId)
         .maybeSingle();
 
@@ -268,6 +315,19 @@ Deno.serve(async (req: Request) => {
       }
       if (!existingLic) {
         return jsonResponse(req, { ok: false, code: 'NOT_FOUND' }, 404);
+      }
+
+      // Prevent recycling promotional slots onto other devices
+      if (existingLic.plan === 'promotional') {
+        return jsonResponse(
+          req,
+          {
+            ok: false,
+            code: 'PROMO_RESET_NOT_SUPPORTED',
+            message: 'لا يمكن إعادة ضبط الجهاز لتراخيص الحملات الترويجية.',
+          },
+          400
+        );
       }
 
       const { error: resetErr } = await supabase
@@ -290,9 +350,117 @@ Deno.serve(async (req: Request) => {
       return jsonResponse(req, { ok: true });
     }
 
+    // ── Campaign Management Actions (Owner-Only, Server-Authorized) ──
+    if (action === 'list_campaigns') {
+      // Explicitly project safe fields ONLY — never return code_hash
+      const { data: campaigns, error: campErr } = await supabase
+        .from('promotional_campaigns')
+        .select(
+          'id, slug, name, max_activations, activations_count, expires_at, is_enabled, created_at, updated_at'
+        )
+        .order('created_at', { ascending: false });
+
+      if (campErr) {
+        console.error('admin list_campaigns error:', campErr);
+        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+      }
+
+      const nowMs = Date.now();
+      const enriched = (campaigns ?? []).map((c) => ({
+        ...c,
+        remaining_slots: Math.max(0, Number(c.max_activations) - Number(c.activations_count)),
+        is_expired: nowMs > Date.parse(c.expires_at),
+      }));
+
+      return jsonResponse(req, { ok: true, campaigns: enriched });
+    }
+
+    if (action === 'toggle_campaign') {
+      if (!isUuid(body.campaignId) || typeof body.isEnabled !== 'boolean') {
+        return jsonResponse(req, { ok: false, code: 'INVALID_REQUEST' }, 400);
+      }
+
+      const { data: updatedCamp, error: updErr } = await supabase
+        .from('promotional_campaigns')
+        .update({ is_enabled: body.isEnabled })
+        .eq('id', body.campaignId)
+        .select(
+          'id, slug, name, max_activations, activations_count, expires_at, is_enabled, created_at, updated_at'
+        )
+        .maybeSingle();
+
+      if (updErr) {
+        console.error('admin toggle_campaign error:', updErr);
+        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+      }
+      if (!updatedCamp) {
+        return jsonResponse(req, { ok: false, code: 'NOT_FOUND' }, 404);
+      }
+
+      await supabase.from('promotional_campaign_audit_logs').insert({
+        campaign_id: updatedCamp.id,
+        actor,
+        event_type: body.isEnabled ? 'campaign_enabled' : 'campaign_disabled',
+        metadata: { slug: updatedCamp.slug, isEnabled: body.isEnabled },
+      });
+
+      return jsonResponse(req, {
+        ok: true,
+        campaign: {
+          ...updatedCamp,
+          remaining_slots: Math.max(
+            0,
+            Number(updatedCamp.max_activations) - Number(updatedCamp.activations_count)
+          ),
+          is_expired: Date.now() > Date.parse(updatedCamp.expires_at),
+        },
+      });
+    }
+
+    if (action === 'list_campaign_activations') {
+      if (!isUuid(body.campaignId)) {
+        return jsonResponse(req, { ok: false, code: 'INVALID_REQUEST' }, 400);
+      }
+
+      const { data: activations, error: actErr } = await supabase
+        .from('licenses')
+        .select(
+          `
+          id,
+          key_prefix,
+          plan,
+          status,
+          campaign_id,
+          expires_at,
+          created_at,
+          revoked_at,
+          updated_at,
+          license_activations (
+            id,
+            device_id,
+            device_label,
+            activated_at,
+            last_verified_at,
+            is_active,
+            reset_at
+          )
+        `
+        )
+        .eq('plan', 'promotional')
+        .eq('campaign_id', body.campaignId)
+        .order('created_at', { ascending: false });
+
+      if (actErr) {
+        console.error('admin list_campaign_activations error:', actErr);
+        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+      }
+
+      return jsonResponse(req, { ok: true, activations: activations ?? [] });
+    }
+
     return jsonResponse(req, { ok: false, code: 'UNKNOWN_ACTION' }, 400);
   } catch (err) {
-    console.error('admin-licenses unhandled error:', err);
+    console.error('admin-licenses unhandled error:', err instanceof Error ? err.message : 'unknown');
     return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
   }
 });

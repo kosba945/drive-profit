@@ -19,16 +19,27 @@ import {
   Sun,
   Moon,
   Lock,
+  Sparkles,
+  Power,
+  Download,
+  Clock,
+  Users,
 } from 'lucide-react';
 import {
   AdminAuthError,
   AdminLicenseService,
   type AdminAuthSession,
+  type AdminCampaignRecord,
   type AdminLicenseRecord,
 } from '../license/adminService';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
-import { formatDateTimeEgypt } from '../utils/formatters';
+import {
+  formatCairoDateTime,
+  formatDateTimeEgypt,
+  formatRemainingTimeArabic,
+} from '../utils/formatters';
+import { downloadCsv, sanitizeCsvFormulaCell } from '../utils/csvExport';
 import { Card } from '../components/ui/Card';
 import { StatCard } from '../components/ui/StatCard';
 import { Button } from '../components/ui/Button';
@@ -39,11 +50,15 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { EmptyState } from '../components/ui/EmptyState';
 
 type StatusFilter = 'all' | 'used' | 'unused' | 'revoked';
+type AdminTab = 'lifetime' | 'campaigns';
+type PromoStatusFilter = 'all' | 'active' | 'revoked';
 
 type PendingAction =
   | { type: 'revoke'; license: AdminLicenseRecord }
   | { type: 'restore'; license: AdminLicenseRecord }
-  | { type: 'reset_device'; license: AdminLicenseRecord };
+  | { type: 'reset_device'; license: AdminLicenseRecord }
+  | { type: 'toggle_campaign'; campaign: AdminCampaignRecord; nextEnabled: boolean }
+  | { type: 'revoke_promo'; license: AdminLicenseRecord; campaignId: string };
 
 function getActiveDevice(license: AdminLicenseRecord) {
   return license.license_activations?.find((a) => a.is_active) ?? null;
@@ -62,10 +77,19 @@ export const AdminPage: React.FC = () => {
   const [signingIn, setSigningIn] = useState(false);
 
   // Dashboard state
+  const [activeTab, setActiveTab] = useState<AdminTab>('lifetime');
   const [licenses, setLicenses] = useState<AdminLicenseRecord[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+
+  // Promotional campaign state
+  const [campaigns, setCampaigns] = useState<AdminCampaignRecord[]>([]);
+  const [selectedCampaignId, setSelectedCampaignId] = useState<string | null>(null);
+  const [promoActivations, setPromoActivations] = useState<AdminLicenseRecord[]>([]);
+  const [loadingCampaigns, setLoadingCampaigns] = useState(false);
+  const [promoSearchQuery, setPromoSearchQuery] = useState('');
+  const [promoStatusFilter, setPromoStatusFilter] = useState<PromoStatusFilter>('all');
 
   // Generate modal state
   const [generateOpen, setGenerateOpen] = useState(false);
@@ -120,6 +144,32 @@ export const AdminPage: React.FC = () => {
     [service, handleAuthFailure]
   );
 
+  const fetchCampaigns = useCallback(
+    async (token: string, preferredCampaignId?: string | null) => {
+      setLoadingCampaigns(true);
+      try {
+        const list = await service.listCampaigns(token);
+        setCampaigns(list);
+        const targetId =
+          preferredCampaignId && list.some((c) => c.id === preferredCampaignId)
+            ? preferredCampaignId
+            : list[0]?.id ?? null;
+        setSelectedCampaignId(targetId);
+        if (targetId) {
+          const acts = await service.listCampaignActivations(token, targetId);
+          setPromoActivations(acts);
+        } else {
+          setPromoActivations([]);
+        }
+      } catch (err) {
+        handleAuthFailure(err);
+      } finally {
+        setLoadingCampaigns(false);
+      }
+    },
+    [service, handleAuthFailure]
+  );
+
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (signingIn) return;
@@ -136,6 +186,14 @@ export const AdminPage: React.FC = () => {
       setSession(authSession);
       setPassword('');
       await fetchLicenses(authSession.accessToken);
+      // Opportunistically preload campaigns without breaking mocks that don't expose campaigns
+      void service
+        .listCampaigns(authSession.accessToken)
+        .then((list) => {
+          setCampaigns(list);
+          if (list[0]) setSelectedCampaignId(list[0].id);
+        })
+        .catch(() => {});
       showToast('تم تسجيل الدخول كمالك بنجاح.');
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'فشل تسجيل الدخول.');
@@ -150,6 +208,10 @@ export const AdminPage: React.FC = () => {
     }
     setSession(null);
     setLicenses([]);
+    setCampaigns([]);
+    setPromoActivations([]);
+    setSelectedCampaignId(null);
+    setActiveTab('lifetime');
     setGeneratedKeyOnce(null);
     showToast('تم تسجيل الخروج من لوحة الإدارة.', 'info');
   };
@@ -212,20 +274,96 @@ export const AdminPage: React.FC = () => {
       if (pendingAction.type === 'revoke') {
         await service.revokeLicense(session.accessToken, pendingAction.license.id);
         showToast('تم إلغاء الترخيص وإيقاف الجهاز المرتبط به.');
+        setPendingAction(null);
+        await fetchLicenses(session.accessToken);
       } else if (pendingAction.type === 'restore') {
         await service.restoreLicense(session.accessToken, pendingAction.license.id);
         showToast('تم استعادة الترخيص ليصبح نشطاً مرة أخرى.');
+        setPendingAction(null);
+        await fetchLicenses(session.accessToken);
       } else if (pendingAction.type === 'reset_device') {
         await service.resetDeviceActivation(session.accessToken, pendingAction.license.id);
         showToast('تم إعادة ضبط الجهاز بنجاح — يمكن للعميل التفعيل على جهاز جديد الآن.');
+        setPendingAction(null);
+        await fetchLicenses(session.accessToken);
+      } else if (pendingAction.type === 'toggle_campaign') {
+        await service.toggleCampaign(
+          session.accessToken,
+          pendingAction.campaign.id,
+          pendingAction.nextEnabled
+        );
+        showToast(
+          pendingAction.nextEnabled
+            ? 'تم تفعيل الحملة الترويجية لاستقبال التفعيلات.'
+            : 'تم إيقاف الحملة الترويجية — لن تُقبل أي تفعيلات جديدة.'
+        );
+        const cid = pendingAction.campaign.id;
+        setPendingAction(null);
+        await fetchCampaigns(session.accessToken, cid);
+      } else if (pendingAction.type === 'revoke_promo') {
+        await service.revokeLicense(session.accessToken, pendingAction.license.id);
+        showToast('تم إلغاء الترخيص الترويجي بنجاح (لا يُعاد احتساب المقعد ضمن الحد الأقصى).');
+        const cid = pendingAction.campaignId;
+        setPendingAction(null);
+        await fetchCampaigns(session.accessToken, cid);
       }
-      setPendingAction(null);
-      await fetchLicenses(session.accessToken);
     } catch (err) {
       handleAuthFailure(err);
     } finally {
       setActionBusy(false);
     }
+  };
+
+  const selectedCampaign = useMemo(
+    () => campaigns.find((c) => c.id === selectedCampaignId) ?? campaigns[0] ?? null,
+    [campaigns, selectedCampaignId]
+  );
+
+  const filteredPromoActivations = useMemo(() => {
+    const q = promoSearchQuery.trim().toLowerCase();
+    return promoActivations.filter((lic) => {
+      if (promoStatusFilter === 'active' && lic.status !== 'active') return false;
+      if (promoStatusFilter === 'revoked' && lic.status !== 'revoked') return false;
+      if (q) {
+        const dev = lic.license_activations?.[0];
+        const hay = [lic.id, dev?.device_id ?? '', dev?.device_label ?? '', lic.status]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [promoActivations, promoSearchQuery, promoStatusFilter]);
+
+  const handleExportCampaignCsv = () => {
+    if (!selectedCampaign) return;
+    const headers = [
+      'License ID',
+      'Campaign Slug',
+      'Status',
+      'Device Label',
+      'Device ID',
+      'Activated At',
+      'Last Verified At',
+      'Expires At',
+      'Revoked At',
+    ];
+    const rows = promoActivations.map((lic) => {
+      const dev = lic.license_activations?.[0];
+      return [
+        sanitizeCsvFormulaCell(lic.id),
+        sanitizeCsvFormulaCell(selectedCampaign.slug),
+        sanitizeCsvFormulaCell(lic.status),
+        sanitizeCsvFormulaCell(dev?.device_label ?? ''),
+        sanitizeCsvFormulaCell(dev?.device_id ?? ''),
+        sanitizeCsvFormulaCell(dev?.activated_at ?? lic.created_at),
+        sanitizeCsvFormulaCell(dev?.last_verified_at ?? ''),
+        sanitizeCsvFormulaCell(lic.expires_at ?? selectedCampaign.expires_at),
+        sanitizeCsvFormulaCell(lic.revoked_at ?? ''),
+      ];
+    });
+    downloadCsv(`drive-profit-campaign-${selectedCampaign.slug}.csv`, headers, rows);
+    showToast('تم تصدير سجل تفعيلات الحملة (CSV) بنجاح.');
   };
 
   const stats = useMemo(() => {
@@ -394,16 +532,26 @@ export const AdminPage: React.FC = () => {
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => fetchLicenses(session.accessToken)}
-              disabled={loadingList}
+              onClick={() => {
+                if (activeTab === 'campaigns') {
+                  void fetchCampaigns(session.accessToken, selectedCampaignId);
+                } else {
+                  void fetchLicenses(session.accessToken);
+                }
+              }}
+              disabled={activeTab === 'campaigns' ? loadingCampaigns : loadingList}
             >
-              <RefreshCw className={`w-4 h-4 ${loadingList ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-4 h-4 ${(activeTab === 'campaigns' ? loadingCampaigns : loadingList) ? 'animate-spin' : ''}`}
+              />
               تحديث
             </Button>
-            <Button variant="emerald" size="sm" onClick={() => setGenerateOpen(true)}>
-              <Plus className="w-4 h-4" />
-              توليد ترخيص جديد
-            </Button>
+            {activeTab === 'lifetime' && (
+              <Button variant="emerald" size="sm" onClick={() => setGenerateOpen(true)}>
+                <Plus className="w-4 h-4" />
+                توليد ترخيص جديد
+              </Button>
+            )}
             <button
               type="button"
               onClick={toggleTheme}
@@ -421,8 +569,306 @@ export const AdminPage: React.FC = () => {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-        {/* KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        {/* Section Switcher: Lifetime Licenses vs Promotional Campaigns */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('lifetime')}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-colors ${
+              activeTab === 'lifetime'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-navy-800'
+            }`}
+          >
+            <KeyRound className="w-4 h-4" />
+            تراخيص مدى الحياة ({stats.total})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('campaigns');
+              void fetchCampaigns(session.accessToken, selectedCampaignId);
+            }}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold transition-colors ${
+              activeTab === 'campaigns'
+                ? 'bg-emerald-600 text-white shadow-sm'
+                : 'bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-navy-800'
+            }`}
+          >
+            <Sparkles className="w-4 h-4" />
+            الحملات الترويجية
+            {selectedCampaign && (
+              <span className="px-2 py-0.5 text-[11px] rounded-full bg-black/15 dark:bg-white/15">
+                {selectedCampaign.activations_count}/{selectedCampaign.max_activations}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {activeTab === 'campaigns' ? (
+          <div className="space-y-5">
+            {loadingCampaigns && !selectedCampaign ? (
+              <Card className="py-12 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
+                <Loader2 className="w-5 h-5 animate-spin text-emerald-500" />
+                جاري تحميل بيانات الحملة الترويجية...
+              </Card>
+            ) : !selectedCampaign ? (
+              <EmptyState
+                icon={<Sparkles className="w-6 h-6" />}
+                title="لا توجد حملات ترويجية مُعدة بعد"
+                description="تأكد من تطبيق migration الحملات الترويجية في قاعدة بيانات Supabase."
+              />
+            ) : (
+              <>
+                {/* Campaign Header & Status Controls */}
+                <Card className="space-y-4">
+                  <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
+                          {selectedCampaign.name}
+                        </h2>
+                        {selectedCampaign.is_expired ? (
+                          <Badge tone="loss">منتهية الصلاحية</Badge>
+                        ) : selectedCampaign.remaining_slots <= 0 ? (
+                          <Badge tone="warn">اكتمل الحد الأقصى</Badge>
+                        ) : selectedCampaign.is_enabled ? (
+                          <Badge tone="profit">نشطة</Badge>
+                        ) : (
+                          <Badge tone="warn">متوقفة</Badge>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3.5 h-3.5 text-emerald-500" />
+                          الانتهاء: {formatCairoDateTime(selectedCampaign.expires_at)} (توقيت القاهرة)
+                        </span>
+                        <span>المتبقي: {formatRemainingTimeArabic(selectedCampaign.expires_at)}</span>
+                        <span className="font-mono" dir="ltr">
+                          {selectedCampaign.slug}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Button
+                        variant={selectedCampaign.is_enabled ? 'danger' : 'emerald'}
+                        size="sm"
+                        disabled={selectedCampaign.is_expired}
+                        onClick={() =>
+                          setPendingAction({
+                            type: 'toggle_campaign',
+                            campaign: selectedCampaign,
+                            nextEnabled: !selectedCampaign.is_enabled,
+                          })
+                        }
+                      >
+                        <Power className="w-4 h-4" />
+                        {selectedCampaign.is_enabled ? 'إيقاف الحملة' : 'تفعيل الحملة'}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        disabled={promoActivations.length === 0}
+                        onClick={handleExportCampaignCsv}
+                      >
+                        <Download className="w-4 h-4" />
+                        تصدير CSV
+                      </Button>
+                    </div>
+                  </div>
+
+                  {/* Campaign Progress Bar */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300">
+                      <span>نسبة استهلاك المقاعد (عدّاد تصاعدي غير قابل للتناقص)</span>
+                      <span>
+                        {selectedCampaign.activations_count} / {selectedCampaign.max_activations} (
+                        {Math.min(
+                          100,
+                          Math.round(
+                            (selectedCampaign.activations_count /
+                              Math.max(1, selectedCampaign.max_activations)) *
+                              100
+                          )
+                        )}
+                        %)
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 rounded-full bg-slate-200 dark:bg-navy-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-emerald-500 transition-all"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            (selectedCampaign.activations_count /
+                              Math.max(1, selectedCampaign.max_activations)) *
+                              100
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </Card>
+
+                {/* Campaign KPI Strip */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+                  <StatCard
+                    compact
+                    title="الحد الأقصى للحملة"
+                    value={String(selectedCampaign.max_activations)}
+                    icon={<Users className="w-4 h-4" />}
+                  />
+                  <StatCard
+                    compact
+                    title="التفعيلات الناجحة"
+                    value={String(selectedCampaign.activations_count)}
+                    tone="profit"
+                    icon={<Smartphone className="w-4 h-4" />}
+                  />
+                  <StatCard
+                    compact
+                    title="المقاعد المتبقية"
+                    value={String(selectedCampaign.remaining_slots)}
+                    tone={selectedCampaign.remaining_slots > 0 ? 'warn' : 'loss'}
+                    icon={<Sparkles className="w-4 h-4" />}
+                  />
+                  <StatCard
+                    compact
+                    title="التراخيص الملغاة"
+                    value={String(promoActivations.filter((a) => a.status === 'revoked').length)}
+                    tone="loss"
+                    icon={<Ban className="w-4 h-4" />}
+                  />
+                </div>
+
+                {/* Promotional Activations Filter & Search */}
+                <Card padding="sm" className="space-y-3">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      placeholder="ابحث بمعرّف الجهاز، نوع الجهاز، أو معرّف الترخيص..."
+                      value={promoSearchQuery}
+                      onChange={(e) => setPromoSearchQuery(e.target.value)}
+                      className="w-full rounded-xl bg-slate-50 dark:bg-navy-950/80 border border-slate-200 dark:border-navy-700 pr-10 pl-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `الكل (${promoActivations.length})` },
+                        {
+                          id: 'active',
+                          label: `نشط (${promoActivations.filter((a) => a.status === 'active').length})`,
+                        },
+                        {
+                          id: 'revoked',
+                          label: `ملغي (${promoActivations.filter((a) => a.status === 'revoked').length})`,
+                        },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setPromoStatusFilter(f.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                          promoStatusFilter === f.id
+                            ? 'bg-navy-800 text-white dark:bg-emerald-600'
+                            : 'bg-slate-100 dark:bg-navy-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </Card>
+
+                {/* Promotional Activations List */}
+                {filteredPromoActivations.length === 0 ? (
+                  <EmptyState
+                    icon={<Smartphone className="w-6 h-6" />}
+                    title={
+                      promoActivations.length === 0
+                        ? 'لا توجد تفعيلات ترويجية بعد'
+                        : 'لا توجد نتائج مطابقة للبحث'
+                    }
+                    description={
+                      promoActivations.length === 0
+                        ? 'عند تفعيل المستخدمين عبر كود الحملة ستظهر أجهزتهم وتواريخ التحقق هنا.'
+                        : 'جرّب تغيير نص البحث أو فلتر الحالة.'
+                    }
+                  />
+                ) : (
+                  <div className="space-y-3">
+                    {filteredPromoActivations.map((lic) => {
+                      const dev = lic.license_activations?.[0];
+                      const isRevoked = lic.status === 'revoked';
+                      return (
+                        <Card key={lic.id} className="space-y-2.5">
+                          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                            <div className="space-y-1.5 min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  className="font-mono text-xs font-extrabold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-navy-950 text-slate-900 dark:text-emerald-300"
+                                  dir="ltr"
+                                >
+                                  PROMO • {lic.id.slice(0, 8)}
+                                </span>
+                                {isRevoked ? (
+                                  <Badge tone="loss">ملغي</Badge>
+                                ) : (
+                                  <Badge tone="profit">نشط — ترويجي</Badge>
+                                )}
+                                <span className="text-xs text-slate-500 dark:text-slate-400">
+                                  تفعيل: {formatDateTimeEgypt(dev?.activated_at ?? lic.created_at)}
+                                </span>
+                              </div>
+                              {dev && (
+                                <div className="p-2 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-xs flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
+                                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-300">
+                                    <Smartphone className="w-3.5 h-3.5" />
+                                    {dev.device_label || 'جهاز مفعّل'}
+                                  </span>
+                                  <span className="font-mono text-[11px]" dir="ltr">
+                                    {dev.device_id}
+                                  </span>
+                                  <span>آخر تحقق: {formatDateTimeEgypt(dev.last_verified_at)}</span>
+                                </div>
+                              )}
+                            </div>
+
+                            {!isRevoked && (
+                              <div className="flex items-center gap-2 shrink-0">
+                                <Button
+                                  variant="danger"
+                                  size="sm"
+                                  onClick={() =>
+                                    setPendingAction({
+                                      type: 'revoke_promo',
+                                      license: lic,
+                                      campaignId: selectedCampaign.id,
+                                    })
+                                  }
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  إلغاء الترخيص الترويجي
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        </Card>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : (
+          <>
+            {/* KPI Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
           <StatCard compact title="إجمالي التراخيص" value={String(stats.total)} icon={<KeyRound className="w-4 h-4" />} />
           <StatCard compact title="مفعّلة على أجهزة" value={String(stats.used)} tone="profit" icon={<Smartphone className="w-4 h-4" />} />
           <StatCard compact title="جاهزة للتفعيل" value={String(stats.unused)} tone="warn" icon={<KeyRound className="w-4 h-4" />} />
@@ -587,7 +1033,9 @@ export const AdminPage: React.FC = () => {
                 </Card>
               );
             })}
-          </div>
+            </div>
+          )}
+          </>
         )}
       </main>
 
@@ -732,29 +1180,49 @@ export const AdminPage: React.FC = () => {
         onClose={() => setPendingAction(null)}
         onConfirm={handleConfirmAction}
         loading={actionBusy}
-        danger={pendingAction?.type === 'revoke'}
+        danger={
+          pendingAction?.type === 'revoke' ||
+          pendingAction?.type === 'revoke_promo' ||
+          (pendingAction?.type === 'toggle_campaign' && !pendingAction.nextEnabled)
+        }
         title={
           pendingAction?.type === 'revoke'
             ? 'تأكيد إلغاء الترخيص'
-            : pendingAction?.type === 'restore'
-              ? 'تأكيد استعادة الترخيص'
-              : 'تأكيد إعادة ضبط الجهاز'
+            : pendingAction?.type === 'revoke_promo'
+              ? 'تأكيد إلغاء الترخيص الترويجي'
+              : pendingAction?.type === 'toggle_campaign'
+                ? pendingAction.nextEnabled
+                  ? 'تأكيد تفعيل الحملة الترويجية'
+                  : 'تأكيد إيقاف الحملة الترويجية'
+                : pendingAction?.type === 'restore'
+                  ? 'تأكيد استعادة الترخيص'
+                  : 'تأكيد إعادة ضبط الجهاز'
         }
         message={
           pendingAction?.type === 'revoke'
             ? `هل أنت متأكد من إلغاء ترخيص (${pendingAction.license.customer_name || pendingAction.license.key_prefix})؟ سيتوقف التطبيق على جهاز العميل عند أول تحقق عبر الإنترنت ولن يمكن إعادة تفعيله.`
-            : pendingAction?.type === 'restore'
-              ? `هل تريد استعادة ترخيص (${pendingAction.license.customer_name || pendingAction.license.key_prefix}) ليصبح نشطاً وقابلاً للتفعيل مرة أخرى؟`
-              : pendingAction
-                ? `هل تريد فك ارتباط الجهاز الحالي لترخيص (${pendingAction.license.customer_name || pendingAction.license.key_prefix})؟ سيسمح ذلك للعميل بنقل الترخيص وتفعيله على جهاز جديد.`
-                : ''
+            : pendingAction?.type === 'revoke_promo'
+              ? `هل أنت متأكد من إلغاء الترخيص الترويجي (${pendingAction.license.id.slice(0, 8)})؟ سيُحظر الجهاز المرتبط به من إعادة التفعيل في هذه الحملة، ولن يتم إعادة تحرير مقعده من الحد الأقصى (400).`
+              : pendingAction?.type === 'toggle_campaign'
+                ? pendingAction.nextEnabled
+                  ? `هل تريد تفعيل الحملة (${pendingAction.campaign.name}) للسماح بالتفعيلات الجديدة حتى الحد الأقصى (${pendingAction.campaign.max_activations}) أو تاريخ الانتهاء؟`
+                  : `هل تريد إيقاف الحملة (${pendingAction.campaign.name})؟ لن يتم قبول أي تفعيلات جديدة بينما تستمر التراخيص الترويجية المفعّلة سابقاً حتى تاريخ انتهائها.`
+                : pendingAction?.type === 'restore'
+                  ? `هل تريد استعادة ترخيص (${pendingAction.license.customer_name || pendingAction.license.key_prefix}) ليصبح نشطاً وقابلاً للتفعيل مرة أخرى؟`
+                  : pendingAction
+                    ? `هل تريد فك ارتباط الجهاز الحالي لترخيص (${pendingAction.license.customer_name || pendingAction.license.key_prefix})؟ سيسمح ذلك للعميل بنقل الترخيص وتفعيله على جهاز جديد.`
+                    : ''
         }
         confirmLabel={
-          pendingAction?.type === 'revoke'
+          pendingAction?.type === 'revoke' || pendingAction?.type === 'revoke_promo'
             ? 'نعم، إلغاء الترخيص'
-            : pendingAction?.type === 'restore'
-              ? 'نعم، استعادة'
-              : 'نعم، إعادة ضبط الجهاز'
+            : pendingAction?.type === 'toggle_campaign'
+              ? pendingAction.nextEnabled
+                ? 'نعم، تفعيل الحملة'
+                : 'نعم، إيقاف الحملة'
+              : pendingAction?.type === 'restore'
+                ? 'نعم، استعادة'
+                : 'نعم، إعادة ضبط الجهاز'
         }
       />
     </div>

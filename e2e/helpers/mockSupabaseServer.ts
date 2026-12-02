@@ -27,9 +27,11 @@ interface StoredLicense {
   id: string;
   key_hash: string;
   key_prefix: string;
-  plan: 'lifetime';
+  plan: 'lifetime' | 'promotional';
   status: 'active' | 'revoked';
   max_devices: number;
+  campaign_id?: string | null;
+  expires_at?: string | null;
   customer_name: string | null;
   customer_contact: string | null;
   notes: string | null;
@@ -37,6 +39,19 @@ interface StoredLicense {
   revoked_at: string | null;
   updated_at: string;
   license_activations: StoredActivation[];
+}
+
+interface StoredCampaign {
+  id: string;
+  slug: string;
+  name: string;
+  code_hash: string;
+  max_activations: number;
+  activations_count: number;
+  expires_at: string;
+  is_enabled: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 function sha256Hex(input: string): string {
@@ -70,16 +85,9 @@ function loadEphemeralPrivateKeyPem(): string {
 }
 
 /**
- * Signs an activation receipt using ECDSA P-256 (IEEE P1363 format matching Web Crypto SubtleCrypto).
+ * Signs a compact ECDSA P-256 token (IEEE P1363 format matching Web Crypto SubtleCrypto).
  */
-function signReceipt(payload: {
-  v: 1;
-  licenseId: string;
-  keyPrefix: string;
-  deviceId: string;
-  plan: 'lifetime';
-  issuedAt: string;
-}): string {
+function signCompactToken(payload: unknown): string {
   const payloadB64 = toBase64Url(Buffer.from(JSON.stringify(payload), 'utf-8'));
   const privateKey = createPrivateKey(loadEphemeralPrivateKeyPem());
   const signer = createSign('SHA256');
@@ -89,12 +97,98 @@ function signReceipt(payload: {
   return `${payloadB64}.${toBase64Url(sigBuf)}`;
 }
 
+function signReceipt(
+  payload:
+    | {
+        v: 1;
+        licenseId: string;
+        keyPrefix: string;
+        deviceId: string;
+        plan: 'lifetime';
+        issuedAt: string;
+      }
+    | {
+        v: 1;
+        licenseId: string;
+        keyPrefix: string;
+        deviceId: string;
+        plan: 'promotional';
+        campaignId: string;
+        expiresAt: string;
+        issuedAt: string;
+      }
+): string {
+  return signCompactToken(payload);
+}
+
 export class IsolatedSupabaseBackend {
   private readonly ownerToken = 'isolated_jwt_owner_token';
   private readonly regularToken = 'isolated_jwt_regular_token';
   private readonly licenses = new Map<string, StoredLicense>();
+  private readonly campaigns = new Map<string, StoredCampaign>();
+  private readonly campaignClaims = new Map<string, string>(); // `${campaignId}:${deviceId}` -> licenseId
   private activateAttempts = 0;
+  private timeSeq = 0;
+  private clockOverrideMs: number | null = null;
   public rateLimitThreshold = 5;
+
+  private nowMs(): number {
+    return this.clockOverrideMs ?? Date.now();
+  }
+
+  private nowIso(): string {
+    return new Date(this.nowMs()).toISOString();
+  }
+
+  setServerClock(isoOrNull: string | null): void {
+    this.clockOverrideMs = isoOrNull ? Date.parse(isoOrNull) : null;
+  }
+
+  seedCampaign(opts: {
+    code: string;
+    slug?: string;
+    name?: string;
+    maxActivations?: number;
+    activationsCount?: number;
+    expiresAt?: string;
+    isEnabled?: boolean;
+  }): StoredCampaign {
+    const normalized = opts.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const now = this.nowIso();
+    const camp: StoredCampaign = {
+      id: randomUUID(),
+      slug: opts.slug ?? 'promo-2027-q1',
+      name: opts.name ?? 'الحملة الترويجية (400 مستخدم — حتى 2 مارس 2027)',
+      code_hash: sha256Hex(normalized),
+      max_activations: opts.maxActivations ?? 400,
+      activations_count: opts.activationsCount ?? 0,
+      expires_at: opts.expiresAt ?? '2027-03-02T21:59:59.000Z',
+      is_enabled: opts.isEnabled ?? true,
+      created_at: now,
+      updated_at: now,
+    };
+    this.campaigns.set(camp.id, camp);
+    return camp;
+  }
+
+  getCampaign(id: string): StoredCampaign | undefined {
+    return this.campaigns.get(id);
+  }
+
+  private buildTimeAttestation(deviceId: string): { serverTime: string; serverTimeToken: string } {
+    this.timeSeq += 1;
+    const serverTime = this.nowIso();
+    const serverTimeToken = signCompactToken({
+      v: 1,
+      type: 'time_sync',
+      deviceId,
+      serverTime,
+      issuedAt: serverTime,
+      nonce: randomBytes(16).toString('hex'),
+      seq: this.timeSeq,
+    });
+    return { serverTime, serverTimeToken };
+  }
 
   seedLicense(opts?: {
     customerName?: string;
@@ -227,12 +321,141 @@ export class IsolatedSupabaseBackend {
         return;
       }
 
-      const norm = normalizeKey(String(body.licenseKey ?? ''));
+      const rawInput = String(body.licenseKey ?? '');
+      const norm = normalizeKey(rawInput);
       const deviceId = String(body.deviceId ?? '').trim();
       const deviceLabel = String(body.deviceLabel ?? '').trim() || null;
 
+      // Promotional campaign flow
       if (!/^DP-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(norm)) {
-        await this.fulfillJson(route, 400, { ok: false, code: 'INVALID_KEY' });
+        const promoNorm = rawInput.trim().toUpperCase();
+        if (!/^[A-Z0-9]{4,32}$/.test(promoNorm) || /^DP[A-Z0-9]{12}$/.test(promoNorm)) {
+          await this.fulfillJson(route, 400, { ok: false, code: 'INVALID_KEY' });
+          return;
+        }
+
+        const codeHash = sha256Hex(promoNorm);
+        const camp = Array.from(this.campaigns.values()).find((c) => c.code_hash === codeHash);
+        if (!camp) {
+          await this.fulfillJson(route, 404, { ok: false, code: 'INVALID_KEY' });
+          return;
+        }
+
+        const claimKey = `${camp.id}:${deviceId}`;
+        const existingLicId = this.campaignClaims.get(claimKey);
+        const nowMs = this.nowMs();
+        const nowIso = new Date(nowMs).toISOString();
+
+        if (existingLicId) {
+          const existingLic = this.licenses.get(existingLicId);
+          if (!existingLic || existingLic.status === 'revoked') {
+            await this.fulfillJson(route, 403, { ok: false, code: 'LICENSE_REVOKED' });
+            return;
+          }
+          if (nowMs > Date.parse(camp.expires_at)) {
+            await this.fulfillJson(route, 410, { ok: false, code: 'CAMPAIGN_EXPIRED' });
+            return;
+          }
+          const { serverTime, serverTimeToken } = this.buildTimeAttestation(deviceId);
+          const receipt = signReceipt({
+            v: 1,
+            licenseId: existingLic.id,
+            keyPrefix: 'PROMO',
+            deviceId,
+            plan: 'promotional',
+            campaignId: camp.id,
+            expiresAt: camp.expires_at,
+            issuedAt: serverTime,
+          });
+          await this.fulfillJson(route, 200, {
+            ok: true,
+            receipt,
+            serverTime,
+            serverTimeToken,
+            license: {
+              licenseId: existingLic.id,
+              keyPrefix: 'PROMO',
+              plan: 'promotional',
+              campaignId: camp.id,
+              expiresAt: camp.expires_at,
+              activatedAt: existingLic.created_at,
+            },
+          });
+          return;
+        }
+
+        if (!camp.is_enabled) {
+          await this.fulfillJson(route, 403, { ok: false, code: 'CAMPAIGN_DISABLED' });
+          return;
+        }
+        if (nowMs > Date.parse(camp.expires_at)) {
+          await this.fulfillJson(route, 410, { ok: false, code: 'CAMPAIGN_EXPIRED' });
+          return;
+        }
+        if (camp.activations_count >= camp.max_activations) {
+          await this.fulfillJson(route, 409, { ok: false, code: 'CAMPAIGN_LIMIT_REACHED' });
+          return;
+        }
+
+        camp.activations_count += 1;
+        camp.updated_at = nowIso;
+        const newLicId = randomUUID();
+        const promoLic: StoredLicense = {
+          id: newLicId,
+          key_hash: sha256Hex(`promo:${camp.id}:${newLicId}`),
+          key_prefix: 'PROMO',
+          plan: 'promotional',
+          status: 'active',
+          max_devices: 1,
+          campaign_id: camp.id,
+          expires_at: camp.expires_at,
+          customer_name: null,
+          customer_contact: null,
+          notes: `Campaign: ${camp.slug}`,
+          created_at: nowIso,
+          revoked_at: null,
+          updated_at: nowIso,
+          license_activations: [
+            {
+              id: randomUUID(),
+              device_id: deviceId,
+              device_label: deviceLabel,
+              activated_at: nowIso,
+              last_verified_at: nowIso,
+              is_active: true,
+              reset_at: null,
+            },
+          ],
+        };
+        this.licenses.set(newLicId, promoLic);
+        this.campaignClaims.set(claimKey, newLicId);
+
+        const { serverTime, serverTimeToken } = this.buildTimeAttestation(deviceId);
+        const receipt = signReceipt({
+          v: 1,
+          licenseId: newLicId,
+          keyPrefix: 'PROMO',
+          deviceId,
+          plan: 'promotional',
+          campaignId: camp.id,
+          expiresAt: camp.expires_at,
+          issuedAt: serverTime,
+        });
+
+        await this.fulfillJson(route, 200, {
+          ok: true,
+          receipt,
+          serverTime,
+          serverTimeToken,
+          license: {
+            licenseId: newLicId,
+            keyPrefix: 'PROMO',
+            plan: 'promotional',
+            campaignId: camp.id,
+            expiresAt: camp.expires_at,
+            activatedAt: nowIso,
+          },
+        });
         return;
       }
 
@@ -304,16 +527,66 @@ export class IsolatedSupabaseBackend {
           licenseId: string;
           deviceId: string;
           keyPrefix: string;
+          plan: 'lifetime' | 'promotional';
+          expiresAt?: string;
         };
         if (payload.deviceId !== deviceId) {
           await this.fulfillJson(route, 401, { valid: false, status: 'invalid' });
           return;
         }
         const lic = this.licenses.get(payload.licenseId);
-        if (!lic || lic.key_prefix !== payload.keyPrefix) {
+        if (!lic || lic.key_prefix !== payload.keyPrefix || lic.plan !== payload.plan) {
           await this.fulfillJson(route, 404, { valid: false, status: 'invalid' });
           return;
         }
+
+        if (lic.plan === 'promotional') {
+          const { serverTime, serverTimeToken } = this.buildTimeAttestation(deviceId);
+          if (lic.status === 'revoked') {
+            await this.fulfillJson(route, 200, {
+              valid: false,
+              status: 'revoked',
+              serverTime,
+              serverTimeToken,
+            });
+            return;
+          }
+          if (!lic.expires_at || this.nowMs() > Date.parse(lic.expires_at)) {
+            await this.fulfillJson(route, 200, {
+              valid: false,
+              status: 'expired',
+              expiresAt: lic.expires_at,
+              serverTime,
+              serverTimeToken,
+            });
+            return;
+          }
+          const active = lic.license_activations.find(
+            (a) => a.device_id === deviceId && a.is_active
+          );
+          if (!active) {
+            await this.fulfillJson(route, 200, {
+              valid: false,
+              status: 'device_reset',
+              serverTime,
+              serverTimeToken,
+            });
+            return;
+          }
+          active.last_verified_at = serverTime;
+          await this.fulfillJson(route, 200, {
+            valid: true,
+            status: 'active',
+            verifiedAt: serverTime,
+            serverTime,
+            serverTimeToken,
+            plan: 'promotional',
+            keyPrefix: lic.key_prefix,
+            expiresAt: lic.expires_at,
+          });
+          return;
+        }
+
         if (lic.status === 'revoked') {
           await this.fulfillJson(route, 200, { valid: false, status: 'revoked' });
           return;
@@ -355,10 +628,53 @@ export class IsolatedSupabaseBackend {
 
       const action = String(body.action ?? '');
       if (action === 'list') {
+        const planFilter = (body.planFilter as string | undefined) ?? 'lifetime';
         const list = Array.from(this.licenses.values())
+          .filter((l) => planFilter === 'all' || l.plan === planFilter)
           .sort((a, b) => b.created_at.localeCompare(a.created_at))
           .map(({ key_hash: _h, ...pub }) => pub);
         await this.fulfillJson(route, 200, { ok: true, licenses: list });
+        return;
+      }
+
+      if (action === 'list_campaigns') {
+        const nowMs = this.nowMs();
+        const list = Array.from(this.campaigns.values()).map(({ code_hash: _h, ...c }) => ({
+          ...c,
+          remaining_slots: Math.max(0, c.max_activations - c.activations_count),
+          is_expired: nowMs > Date.parse(c.expires_at),
+        }));
+        await this.fulfillJson(route, 200, { ok: true, campaigns: list });
+        return;
+      }
+
+      if (action === 'toggle_campaign') {
+        const camp = this.campaigns.get(String(body.campaignId ?? ''));
+        if (!camp || typeof body.isEnabled !== 'boolean') {
+          await this.fulfillJson(route, 400, { ok: false, code: 'INVALID_REQUEST' });
+          return;
+        }
+        camp.is_enabled = body.isEnabled;
+        camp.updated_at = this.nowIso();
+        const { code_hash: _h, ...safe } = camp;
+        await this.fulfillJson(route, 200, {
+          ok: true,
+          campaign: {
+            ...safe,
+            remaining_slots: Math.max(0, camp.max_activations - camp.activations_count),
+            is_expired: this.nowMs() > Date.parse(camp.expires_at),
+          },
+        });
+        return;
+      }
+
+      if (action === 'list_campaign_activations') {
+        const cid = String(body.campaignId ?? '');
+        const list = Array.from(this.licenses.values())
+          .filter((l) => l.plan === 'promotional' && l.campaign_id === cid)
+          .sort((a, b) => b.created_at.localeCompare(a.created_at))
+          .map(({ key_hash: _h, ...pub }) => pub);
+        await this.fulfillJson(route, 200, { ok: true, activations: list });
         return;
       }
 
@@ -396,6 +712,10 @@ export class IsolatedSupabaseBackend {
       }
 
       if (action === 'restore') {
+        if (lic.plan === 'promotional') {
+          await this.fulfillJson(route, 400, { ok: false, code: 'PROMO_RESTORE_NOT_SUPPORTED' });
+          return;
+        }
         lic.status = 'active';
         lic.revoked_at = null;
         await this.fulfillJson(route, 200, { ok: true });
@@ -403,6 +723,10 @@ export class IsolatedSupabaseBackend {
       }
 
       if (action === 'reset_device') {
+        if (lic.plan === 'promotional') {
+          await this.fulfillJson(route, 400, { ok: false, code: 'PROMO_RESET_NOT_SUPPORTED' });
+          return;
+        }
         this.resetDeviceDirectly(licId);
         await this.fulfillJson(route, 200, { ok: true });
         return;

@@ -1,12 +1,29 @@
 import { getCorsHeaders, jsonResponse } from '../_shared/cors.ts';
 import {
+  generateAttestationNonce,
   isValidKeyFormat,
+  isValidPromoCodeFormat,
   normalizeLicenseKey,
+  normalizePromoCode,
   sha256Hex,
   signActivationReceipt,
+  signServerTimeAttestation,
+  validateSigningPrivateKey,
 } from '../_shared/crypto.ts';
 import { enforceRateLimit } from '../_shared/rateLimit.ts';
 import { createSupabaseAdminClient } from '../_shared/supabaseAdmin.ts';
+
+interface PromoClaimRow {
+  outcome: string;
+  license_id: string | null;
+  key_prefix: string | null;
+  campaign_id: string | null;
+  campaign_slug: string | null;
+  expires_at: string | null;
+  activated_at: string | null;
+  server_time: string | null;
+  attestation_seq: number | string | null;
+}
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
@@ -20,7 +37,7 @@ Deno.serve(async (req: Request) => {
   try {
     const supabase = createSupabaseAdminClient();
 
-    // 1. Enforce IP rate limit BEFORE parsing or inspecting DB (5 attempts / 15 min, 30 min block)
+    // 1. Enforce existing IP rate limit BEFORE parsing or inspecting DB (5 attempts / 15 min, 30 min block)
     const ipLimit = await enforceRateLimit(supabase, req, 'activate', 'ip', {
       maxAttempts: 5,
       windowSeconds: 900,
@@ -67,7 +84,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 2. Secondary per-device rate limit (guards against rotating IPs from the same device)
+    // 2. Existing secondary per-device rate limit (8 attempts / 15 min, 30 min block)
     const deviceLimit = await enforceRateLimit(supabase, req, 'activate', `dev:${deviceId}`, {
       maxAttempts: 8,
       windowSeconds: 900,
@@ -87,107 +104,73 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    const normalizedKey = normalizeLicenseKey(rawKey);
-    if (!isValidKeyFormat(normalizedKey)) {
-      return jsonResponse(
-        req,
-        { ok: false, code: 'INVALID_KEY', message: 'صيغة مفتاح التفعيل غير صحيحة.' },
-        400
-      );
-    }
-
-    const keyHash = await sha256Hex(normalizedKey);
-    const { data: license, error: licError } = await supabase
-      .from('licenses')
-      .select('id, key_prefix, plan, status, max_devices')
-      .eq('key_hash', keyHash)
-      .maybeSingle();
-
-    if (licError) {
-      console.error('License lookup error:', licError);
-      return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
-    }
-
-    if (!license) {
-      return jsonResponse(
-        req,
-        { ok: false, code: 'INVALID_KEY', message: 'مفتاح التفعيل غير صحيح.' },
-        404
-      );
-    }
-
-    if (license.status === 'revoked') {
-      await supabase.from('license_audit_logs').insert({
-        license_id: license.id,
-        actor: 'device',
-        event_type: 'activation_denied',
-        metadata: { reason: 'revoked', deviceId },
-      });
-      return jsonResponse(
-        req,
-        { ok: false, code: 'LICENSE_REVOKED', message: 'تم إلغاء هذا الترخيص.' },
-        403
-      );
-    }
-
-    const privateKeyPem = Deno.env.get('LICENSE_SIGNING_PRIVATE_KEY');
-    if (!privateKeyPem) {
-      console.error('Missing LICENSE_SIGNING_PRIVATE_KEY secret');
+    const privateKeyPem = Deno.env.get('LICENSE_SIGNING_PRIVATE_KEY') || '';
+    if (!(await validateSigningPrivateKey(privateKeyPem))) {
+      console.error('Missing or invalid LICENSE_SIGNING_PRIVATE_KEY secret');
       return jsonResponse(req, { ok: false, code: 'SERVER_MISCONFIGURED' }, 500);
     }
 
-    // Check existing active activation for this license
-    const { data: activeRow, error: actLookupErr } = await supabase
-      .from('license_activations')
-      .select('id, device_id, activated_at')
-      .eq('license_id', license.id)
-      .eq('is_active', true)
-      .maybeSingle();
+    const normalizedKey = normalizeLicenseKey(rawKey);
 
-    if (actLookupErr) {
-      console.error('Activation lookup error:', actLookupErr);
-      return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
-    }
+    // ── ROUTE A: Existing Lifetime License Flow (DP-XXXX-XXXX-XXXX — 100% Untouched) ──
+    if (isValidKeyFormat(normalizedKey)) {
+      const keyHash = await sha256Hex(normalizedKey);
+      const { data: license, error: licError } = await supabase
+        .from('licenses')
+        .select('id, key_prefix, plan, status, max_devices')
+        .eq('key_hash', keyHash)
+        .eq('plan', 'lifetime')
+        .maybeSingle();
 
-    const nowIso = new Date().toISOString();
+      if (licError) {
+        console.error('License lookup error:', licError);
+        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+      }
 
-    if (activeRow) {
-      if (activeRow.device_id !== deviceId) {
+      if (!license) {
+        return jsonResponse(
+          req,
+          { ok: false, code: 'INVALID_KEY', message: 'مفتاح التفعيل غير صحيح.' },
+          404
+        );
+      }
+
+      if (license.status === 'revoked') {
         await supabase.from('license_audit_logs').insert({
           license_id: license.id,
           actor: 'device',
           event_type: 'activation_denied',
-          metadata: { reason: 'already_used_on_other_device', deviceId },
+          metadata: { reason: 'revoked', deviceId },
         });
         return jsonResponse(
           req,
-          {
-            ok: false,
-            code: 'ALREADY_USED_ON_OTHER_DEVICE',
-            message: 'هذا المفتاح مُفعّل بالفعل على جهاز آخر.',
-          },
-          409
+          { ok: false, code: 'LICENSE_REVOKED', message: 'تم إلغاء هذا الترخيص.' },
+          403
         );
       }
 
-      // Idempotent re-activation on the same device
-      await supabase
+      const { data: activeRow, error: actLookupErr } = await supabase
         .from('license_activations')
-        .update({ last_verified_at: nowIso, device_label: deviceLabel || undefined })
-        .eq('id', activeRow.id);
-    } else {
-      // Atomic insert protected by partial unique index (one active device per license)
-      const { error: insertErr } = await supabase.from('license_activations').insert({
-        license_id: license.id,
-        device_id: deviceId,
-        device_label: deviceLabel || null,
-        activated_at: nowIso,
-        last_verified_at: nowIso,
-        is_active: true,
-      });
+        .select('id, device_id, activated_at')
+        .eq('license_id', license.id)
+        .eq('is_active', true)
+        .maybeSingle();
 
-      if (insertErr) {
-        if (insertErr.code === '23505') {
+      if (actLookupErr) {
+        console.error('Activation lookup error:', actLookupErr);
+        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+      }
+
+      const nowIso = new Date().toISOString();
+
+      if (activeRow) {
+        if (activeRow.device_id !== deviceId) {
+          await supabase.from('license_audit_logs').insert({
+            license_id: license.id,
+            actor: 'device',
+            event_type: 'activation_denied',
+            metadata: { reason: 'already_used_on_other_device', deviceId },
+          });
           return jsonResponse(
             req,
             {
@@ -198,26 +181,192 @@ Deno.serve(async (req: Request) => {
             409
           );
         }
-        console.error('Activation insert error:', insertErr);
-        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+
+        await supabase
+          .from('license_activations')
+          .update({ last_verified_at: nowIso, device_label: deviceLabel || undefined })
+          .eq('id', activeRow.id);
+      } else {
+        const { error: insertErr } = await supabase.from('license_activations').insert({
+          license_id: license.id,
+          device_id: deviceId,
+          device_label: deviceLabel || null,
+          activated_at: nowIso,
+          last_verified_at: nowIso,
+          is_active: true,
+        });
+
+        if (insertErr) {
+          if (insertErr.code === '23505') {
+            return jsonResponse(
+              req,
+              {
+                ok: false,
+                code: 'ALREADY_USED_ON_OTHER_DEVICE',
+                message: 'هذا المفتاح مُفعّل بالفعل على جهاز آخر.',
+              },
+              409
+            );
+          }
+          console.error('Activation insert error:', insertErr);
+          return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+        }
+
+        await supabase.from('license_audit_logs').insert({
+          license_id: license.id,
+          actor: 'device',
+          event_type: 'activated',
+          metadata: { deviceId, deviceLabel },
+        });
       }
 
-      await supabase.from('license_audit_logs').insert({
-        license_id: license.id,
-        actor: 'device',
-        event_type: 'activated',
-        metadata: { deviceId, deviceLabel },
+      const receipt = await signActivationReceipt(
+        {
+          v: 1,
+          licenseId: license.id,
+          keyPrefix: license.key_prefix,
+          deviceId,
+          plan: 'lifetime',
+          issuedAt: nowIso,
+        },
+        privateKeyPem
+      );
+
+      return jsonResponse(req, {
+        ok: true,
+        receipt,
+        license: {
+          licenseId: license.id,
+          keyPrefix: license.key_prefix,
+          plan: license.plan,
+          activatedAt: activeRow?.activated_at ?? nowIso,
+        },
       });
+    }
+
+    // ── ROUTE B: Isolated Promotional Campaign Flow (e.g. shared code hashed via SHA-256) ──
+    const normalizedPromo = normalizePromoCode(rawKey);
+    if (!isValidPromoCodeFormat(normalizedPromo)) {
+      return jsonResponse(
+        req,
+        { ok: false, code: 'INVALID_KEY', message: 'صيغة مفتاح التفعيل أو كود العرض غير صحيحة.' },
+        400
+      );
+    }
+
+    const promoCodeHash = await sha256Hex(normalizedPromo);
+    const { data: claimRows, error: claimErr } = await supabase.rpc('claim_promotional_license', {
+      p_code_hash: promoCodeHash,
+      p_device_id: deviceId,
+      p_device_label: deviceLabel || null,
+    });
+
+    if (claimErr || !Array.isArray(claimRows) || claimRows.length === 0) {
+      console.error('Promotional claim RPC error:', claimErr?.code || 'empty_result');
+      return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+    }
+
+    const claim = claimRows[0] as PromoClaimRow;
+
+    switch (claim.outcome) {
+      case 'INVALID_CODE':
+      case 'INVALID_REQUEST':
+        return jsonResponse(
+          req,
+          { ok: false, code: 'INVALID_KEY', message: 'مفتاح التفعيل أو كود العرض غير صحيح.' },
+          404
+        );
+      case 'CAMPAIGN_DISABLED':
+        return jsonResponse(
+          req,
+          { ok: false, code: 'CAMPAIGN_DISABLED', message: 'هذه الحملة الترويجية متوقفة حالياً.' },
+          403
+        );
+      case 'CAMPAIGN_EXPIRED':
+        return jsonResponse(
+          req,
+          { ok: false, code: 'CAMPAIGN_EXPIRED', message: 'انتهت صلاحية هذه الحملة الترويجية.' },
+          410
+        );
+      case 'CAMPAIGN_LIMIT_REACHED':
+        return jsonResponse(
+          req,
+          {
+            ok: false,
+            code: 'CAMPAIGN_LIMIT_REACHED',
+            message: 'اكتمل الحد الأقصى لمستخدمي هذه الحملة الترويجية.',
+          },
+          409
+        );
+      case 'LICENSE_REVOKED':
+        return jsonResponse(
+          req,
+          { ok: false, code: 'LICENSE_REVOKED', message: 'تم إلغاء هذا الترخيص.' },
+          403
+        );
+      case 'ALREADY_CLAIMED_CONFLICT':
+        return jsonResponse(
+          req,
+          {
+            ok: false,
+            code: 'ALREADY_USED_ON_OTHER_DEVICE',
+            message: 'هذا الترخيص مُفعّل بالفعل على جهاز آخر.',
+          },
+          409
+        );
+      case 'ACTIVATED':
+      case 'ALREADY_CLAIMED_SAME_DEVICE':
+        break;
+      default:
+        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+    }
+
+    if (
+      !claim.license_id ||
+      !claim.campaign_id ||
+      !claim.expires_at ||
+      !claim.server_time ||
+      claim.attestation_seq == null
+    ) {
+      console.error('Incomplete promotional claim response');
+      return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+    }
+
+    const serverTimeIso = new Date(claim.server_time).toISOString();
+    const expiresAtIso = new Date(claim.expires_at).toISOString();
+    const activatedAtIso = claim.activated_at
+      ? new Date(claim.activated_at).toISOString()
+      : serverTimeIso;
+    const keyPrefix = claim.key_prefix || 'PROMO';
+    const seqNum = Number(claim.attestation_seq);
+    if (!Number.isSafeInteger(seqNum) || seqNum < 1) {
+      console.error('Invalid attestation_seq returned from promotional claim RPC');
+      return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
     }
 
     const receipt = await signActivationReceipt(
       {
         v: 1,
-        licenseId: license.id,
-        keyPrefix: license.key_prefix,
+        licenseId: claim.license_id,
+        keyPrefix,
         deviceId,
-        plan: 'lifetime',
-        issuedAt: nowIso,
+        plan: 'promotional',
+        campaignId: claim.campaign_id,
+        expiresAt: expiresAtIso,
+        issuedAt: serverTimeIso,
+      },
+      privateKeyPem
+    );
+
+    const serverTimeToken = await signServerTimeAttestation(
+      {
+        v: 1,
+        type: 'time_sync',
+        deviceId,
+        serverTime: serverTimeIso,
+        issuedAt: new Date().toISOString(),
+        nonce: generateAttestationNonce(),
+        seq: seqNum,
       },
       privateKeyPem
     );
@@ -225,15 +374,19 @@ Deno.serve(async (req: Request) => {
     return jsonResponse(req, {
       ok: true,
       receipt,
+      serverTime: serverTimeIso,
+      serverTimeToken,
       license: {
-        licenseId: license.id,
-        keyPrefix: license.key_prefix,
-        plan: license.plan,
-        activatedAt: activeRow?.activated_at ?? nowIso,
+        licenseId: claim.license_id,
+        keyPrefix,
+        plan: 'promotional',
+        campaignId: claim.campaign_id,
+        expiresAt: expiresAtIso,
+        activatedAt: activatedAtIso,
       },
     });
   } catch (err) {
-    console.error('activate-license unhandled error:', err);
+    console.error('activate-license unhandled error:', err instanceof Error ? err.message : 'unknown');
     return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
   }
 });

@@ -26,7 +26,11 @@ import {
   validateBackupJson,
   type BackupValidationResult,
 } from '../db/backup';
-import { formatDateTimeEgypt } from '../utils/formatters';
+import {
+  formatCairoDateTime,
+  formatDateTimeEgypt,
+  formatRemainingTimeArabic,
+} from '../utils/formatters';
 import { PageHeader } from '../components/layout/PageHeader';
 import { Card } from '../components/ui/Card';
 import { Input } from '../components/ui/Input';
@@ -40,7 +44,8 @@ export const SettingsPage: React.FC = () => {
   const { vehicle, settings } = useAppData();
   const { canPromptInstall, isInstalled, isOnline, promptInstall } = usePwaInstall();
   const { showToast } = useToast();
-  const { licenseInfo, deviceId, activatedAt, lastVerifiedAt, verifyNow } = useLicense();
+  const { licenseInfo, isPromotional, expiresAt, deviceId, activatedAt, lastVerifiedAt, verifyNow } =
+    useLicense();
 
   const [verifyingLicense, setVerifyingLicense] = useState(false);
   const [copiedDeviceId, setCopiedDeviceId] = useState(false);
@@ -434,23 +439,46 @@ export const SettingsPage: React.FC = () => {
           <div>
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <KeyRound className="w-5 h-5 text-emerald-500" />
-              حالة الترخيص الدائم
+              {isPromotional ? 'حالة الترخيص الترويجي' : 'حالة الترخيص الدائم'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               بيانات الترخيص محفوظة بشكل مستقل عن النسخ الاحتياطية لبيانات الرحلات.
             </p>
           </div>
-          <Badge tone="profit">
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            مفعّل — مدى الحياة
-          </Badge>
+          {isPromotional ? (
+            <Badge tone="warn">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              ترخيص ترويجي (مؤقت)
+            </Badge>
+          ) : (
+            <Badge tone="profit">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              مفعّل — مدى الحياة
+            </Badge>
+          )}
         </div>
+
+        {isPromotional && expiresAt && (
+          <div className="mb-4 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-amber-900 dark:text-amber-200">
+              <span className="font-bold">تاريخ انتهاء الترخيص الترويجي: </span>
+              <span>{formatCairoDateTime(expiresAt)} (توقيت القاهرة)</span>
+            </div>
+            <Badge tone="warn">المتبقي: {formatRemainingTimeArabic(expiresAt)}</Badge>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950/60 border border-slate-200/70 dark:border-navy-800">
-            <div className="text-slate-500 dark:text-slate-400">مفتاح الترخيص</div>
+            <div className="text-slate-500 dark:text-slate-400">
+              {isPromotional ? 'نوع الترخيص' : 'مفتاح الترخيص'}
+            </div>
             <div className="font-mono font-bold text-slate-900 dark:text-white mt-0.5" dir="ltr">
-              {licenseInfo?.keyPrefix ? `${licenseInfo.keyPrefix}-****-****` : 'DP-****-****-****'}
+              {isPromotional
+                ? 'PROMO (Single Device)'
+                : licenseInfo?.keyPrefix
+                  ? `${licenseInfo.keyPrefix}-****-****`
+                  : 'DP-****-****-****'}
             </div>
           </div>
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-navy-950/60 border border-slate-200/70 dark:border-navy-800">

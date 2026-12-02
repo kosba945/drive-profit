@@ -44,6 +44,40 @@ export function formatDateTimeEgypt(isoDate: string): string {
   }).format(d);
 }
 
+export function formatCairoDateTime(isoDate: string): string {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  return new Intl.DateTimeFormat('ar-EG', {
+    timeZone: 'Africa/Cairo',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(d);
+}
+
+export function formatRemainingTimeArabic(expiresAtIso: string, nowMs = Date.now()): string {
+  const targetMs = Date.parse(expiresAtIso);
+  if (!Number.isFinite(targetMs)) return '—';
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) return 'منتهي الصلاحية';
+
+  const totalMinutes = Math.floor(diffMs / 60_000);
+  const days = Math.floor(totalMinutes / (60 * 24));
+  const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+  const minutes = totalMinutes % 60;
+
+  if (days >= 1) {
+    return hours > 0 ? `${days} يوم و ${hours} ساعة` : `${days} يوم`;
+  }
+  if (hours >= 1) {
+    return minutes > 0 ? `${hours} ساعة و ${minutes} دقيقة` : `${hours} ساعة`;
+  }
+  return `${Math.max(1, minutes)} دقيقة`;
+}
+
 export function formatShortDayEgypt(isoDate: string): string {
   const d = new Date(isoDate);
   if (Number.isNaN(d.getTime())) return isoDate;

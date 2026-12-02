@@ -13,9 +13,11 @@ export interface AdminActivationInfo {
 export interface AdminLicenseRecord {
   id: string;
   key_prefix: string;
-  plan: 'lifetime';
+  plan: 'lifetime' | 'promotional';
   status: 'active' | 'revoked';
   max_devices: number;
+  campaign_id?: string | null;
+  expires_at?: string | null;
   customer_name: string | null;
   customer_contact: string | null;
   notes: string | null;
@@ -23,6 +25,20 @@ export interface AdminLicenseRecord {
   revoked_at: string | null;
   updated_at?: string;
   license_activations?: AdminActivationInfo[];
+}
+
+export interface AdminCampaignRecord {
+  id: string;
+  slug: string;
+  name: string;
+  max_activations: number;
+  activations_count: number;
+  remaining_slots: number;
+  expires_at: string;
+  is_enabled: boolean;
+  is_expired: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface AdminAuthSession {
@@ -37,9 +53,25 @@ export interface AdminConfig {
 }
 
 export class AdminAuthError extends Error {
-  readonly code: 'UNAUTHORIZED' | 'FORBIDDEN' | 'INVALID_CREDENTIALS' | 'NOT_CONFIGURED' | 'SERVER_ERROR';
+  readonly code:
+    | 'UNAUTHORIZED'
+    | 'FORBIDDEN'
+    | 'INVALID_CREDENTIALS'
+    | 'NOT_CONFIGURED'
+    | 'SERVER_ERROR'
+    | 'PROMO_RESET_NOT_SUPPORTED'
+    | 'PROMO_RESTORE_NOT_SUPPORTED'
+    | 'CAMPAIGN_EXPIRED';
   constructor(
-    code: 'UNAUTHORIZED' | 'FORBIDDEN' | 'INVALID_CREDENTIALS' | 'NOT_CONFIGURED' | 'SERVER_ERROR',
+    code:
+      | 'UNAUTHORIZED'
+      | 'FORBIDDEN'
+      | 'INVALID_CREDENTIALS'
+      | 'NOT_CONFIGURED'
+      | 'SERVER_ERROR'
+      | 'PROMO_RESET_NOT_SUPPORTED'
+      | 'PROMO_RESTORE_NOT_SUPPORTED'
+      | 'CAMPAIGN_EXPIRED',
     message: string
   ) {
     super(message);
@@ -119,7 +151,6 @@ export class AdminLicenseService {
     try {
       await this.listLicenses(session.accessToken);
     } catch (err) {
-      // Sign out non-owner accounts immediately
       await this.signOut(session.accessToken).catch(() => {});
       throw err;
     }
@@ -164,6 +195,7 @@ export class AdminLicenseService {
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       code?: string;
+      message?: string;
     } & T;
 
     if (res.status === 401 || data.code === 'UNAUTHORIZED') {
@@ -175,8 +207,26 @@ export class AdminLicenseService {
         'غير مصرح لك بالوصول إلى لوحة إدارة التراخيص. هذا الحساب ليس مالكاً.'
       );
     }
+    if (data.code === 'PROMO_RESET_NOT_SUPPORTED') {
+      throw new AdminAuthError(
+        'PROMO_RESET_NOT_SUPPORTED',
+        data.message || 'لا يمكن إعادة ضبط الجهاز لتراخيص الحملات الترويجية.'
+      );
+    }
+    if (data.code === 'PROMO_RESTORE_NOT_SUPPORTED') {
+      throw new AdminAuthError(
+        'PROMO_RESTORE_NOT_SUPPORTED',
+        data.message || 'لا يمكن استعادة التراخيص الترويجية الملغاة.'
+      );
+    }
+    if (data.code === 'CAMPAIGN_EXPIRED') {
+      throw new AdminAuthError(
+        'CAMPAIGN_EXPIRED',
+        data.message || 'انتهت صلاحية هذا الترخيص الترويجي.'
+      );
+    }
     if (!res.ok || !data.ok) {
-      throw new AdminAuthError('SERVER_ERROR', 'حدث خطأ أثناء تنفيذ العملية على الخادم.');
+      throw new AdminAuthError('SERVER_ERROR', data.message || 'حدث خطأ أثناء تنفيذ العملية على الخادم.');
     }
 
     return data;
@@ -238,5 +288,38 @@ export class AdminLicenseService {
       action: 'reset_device',
       licenseId,
     });
+  }
+
+  // ── Promotional Campaign Management (Owner-Only) ──────────────────────────
+
+  async listCampaigns(accessToken: string): Promise<AdminCampaignRecord[]> {
+    const res = await this.callAdminFunction<{ campaigns: AdminCampaignRecord[] }>(accessToken, {
+      action: 'list_campaigns',
+    });
+    return res.campaigns ?? [];
+  }
+
+  async toggleCampaign(
+    accessToken: string,
+    campaignId: string,
+    isEnabled: boolean
+  ): Promise<AdminCampaignRecord> {
+    const res = await this.callAdminFunction<{ campaign: AdminCampaignRecord }>(accessToken, {
+      action: 'toggle_campaign',
+      campaignId,
+      isEnabled,
+    });
+    return res.campaign;
+  }
+
+  async listCampaignActivations(
+    accessToken: string,
+    campaignId: string
+  ): Promise<AdminLicenseRecord[]> {
+    const res = await this.callAdminFunction<{ activations: AdminLicenseRecord[] }>(accessToken, {
+      action: 'list_campaign_activations',
+      campaignId,
+    });
+    return res.activations ?? [];
   }
 }

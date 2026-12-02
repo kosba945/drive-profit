@@ -15,10 +15,13 @@ import {
   Car,
   MoreHorizontal,
   X,
+  Clock,
 } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
+import { useLicense } from '../../context/LicenseContext';
 import { useAppData } from '../../hooks/useAppData';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
+import { formatCairoDateTime, formatRemainingTimeArabic } from '../../utils/formatters';
 import { InstallGuideModal } from '../pwa/InstallGuideModal';
 
 const NAV_ITEMS = [
@@ -36,6 +39,7 @@ const MOBILE_MORE_NAV = NAV_ITEMS.slice(4);
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { theme, toggleTheme } = useTheme();
+  const { isPromotional, expiresAt } = useLicense();
   const { vehicle, settings, maintenanceReminders } = useAppData();
   const { canPromptInstall, isInstalled, isOnline, promptInstall } = usePwaInstall();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -182,6 +186,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200 flex items-center justify-center gap-2">
             <WifiOff className="w-4 h-4 shrink-0" />
             <span>أنت تعمل حالياً بدون اتصال بالإنترنت — جميع بياناتك محفوظة محلياً بأمان.</span>
+          </div>
+        )}
+
+        {/* Promotional License Countdown Strip (Promotional Plan ONLY — Zero Change for Lifetime) */}
+        {isPromotional && expiresAt && (
+          <div className="bg-emerald-500/10 border-b border-emerald-500/25 px-4 py-2 text-xs font-semibold text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-center gap-2">
+            <Clock className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+            <span>
+              ترخيص ترويجي نشط حتى {formatCairoDateTime(expiresAt)} (توقيت القاهرة) — المتبقي:{' '}
+              <strong>{formatRemainingTimeArabic(expiresAt)}</strong>
+            </span>
           </div>
         )}
 
