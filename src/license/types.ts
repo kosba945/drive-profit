@@ -30,6 +30,19 @@ export interface ServerTimeAttestationPayload {
   seq: number;
 }
 
+export interface SigningHealthcheckPayload {
+  v: 1;
+  purpose: 'signing_healthcheck';
+  nonce: string;
+}
+
+export interface SigningHealthcheckResult {
+  ok: boolean;
+  status: 'PASS' | 'FAIL';
+  message: string;
+  checkedAt: string;
+}
+
 export interface StoredClockState {
   maxObservedTimeMs: number;
   maxTrustedServerTimeMs: number;

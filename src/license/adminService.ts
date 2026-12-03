@@ -1,4 +1,6 @@
 import { getLicenseConfigFromEnv } from './licenseService';
+import { generateHealthcheckNonce, verifyHealthcheckSignature } from './receiptCrypto';
+import type { SigningHealthcheckResult } from './types';
 
 export interface AdminActivationInfo {
   id: string;
@@ -170,7 +172,8 @@ export class AdminLicenseService {
     }).catch(() => {});
   }
 
-  private async callAdminFunction<T>(
+  private async postOwnerEdgeFunction<T>(
+    functionName: 'admin-licenses' | 'signing-healthcheck',
     accessToken: string,
     payload: Record<string, unknown>
   ): Promise<T> {
@@ -181,7 +184,7 @@ export class AdminLicenseService {
       throw new AdminAuthError('UNAUTHORIZED', 'يرجى تسجيل الدخول أولاً.');
     }
 
-    const res = await this.fetchImpl(`${this.config.supabaseUrl}/functions/v1/admin-licenses`, {
+    const res = await this.fetchImpl(`${this.config.supabaseUrl}/functions/v1/${functionName}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -230,6 +233,13 @@ export class AdminLicenseService {
     }
 
     return data;
+  }
+
+  private async callAdminFunction<T>(
+    accessToken: string,
+    payload: Record<string, unknown>
+  ): Promise<T> {
+    return await this.postOwnerEdgeFunction<T>('admin-licenses', accessToken, payload);
   }
 
   async listLicenses(accessToken: string): Promise<AdminLicenseRecord[]> {
@@ -321,5 +331,48 @@ export class AdminLicenseService {
       campaignId,
     });
     return res.activations ?? [];
+  }
+
+  /**
+   * Executes a zero-write cryptographic signing healthcheck against the owner-only
+   * `signing-healthcheck` Edge Function and verifies the returned ECDSA P-256 signature
+   * locally against VITE_LICENSE_PUBLIC_KEY without reconstructing payload bytes or
+   * persisting/exposing the nonce or signature.
+   */
+  async runSigningHealthcheck(
+    accessToken: string,
+    publicKeyPem?: string
+  ): Promise<SigningHealthcheckResult> {
+    const resolvedPublicKeyPem = (publicKeyPem ?? getLicenseConfigFromEnv().publicKeyPem).trim();
+    if (!resolvedPublicKeyPem) {
+      throw new AdminAuthError('NOT_CONFIGURED', 'المفتاح العام للترخيص (VITE_LICENSE_PUBLIC_KEY) غير مضبوط.');
+    }
+
+    const nonce = generateHealthcheckNonce();
+    const res = await this.postOwnerEdgeFunction<{ payload?: unknown; signature?: unknown }>(
+      'signing-healthcheck',
+      accessToken,
+      { nonce }
+    );
+
+    const checkedAt = new Date().toISOString();
+    const valid =
+      typeof res.payload === 'string' &&
+      typeof res.signature === 'string' &&
+      (await verifyHealthcheckSignature(res.payload, res.signature, nonce, resolvedPublicKeyPem));
+
+    return valid
+      ? {
+          ok: true,
+          status: 'PASS',
+          message: 'تم التحقق التشفيري من تطابق مفتاح التوقيع الخاص مع المفتاح العام بنجاح.',
+          checkedAt,
+        }
+      : {
+          ok: false,
+          status: 'FAIL',
+          message: 'فشل التحقق التشفيري: التوقيع أو الحمولة المرجعة لا تطابق المفتاح العام.',
+          checkedAt,
+        };
   }
 }

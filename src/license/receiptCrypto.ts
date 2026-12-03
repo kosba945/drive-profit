@@ -81,18 +81,14 @@ function getSubtleCrypto(): SubtleCrypto {
   return subtle;
 }
 
-async function verifyCompactSignedToken(
-  token: string,
+async function verifyCompactSignatureParts(
+  payloadB64: string,
+  signatureB64: string,
   publicKeyPem: string
-): Promise<Record<string, unknown> | null> {
-  if (!token || !publicKeyPem) return null;
+): Promise<boolean> {
+  if (!payloadB64 || !signatureB64 || !publicKeyPem) return false;
 
   try {
-    const parts = token.split('.');
-    if (parts.length !== 2) return null;
-    const [payloadB64, signatureB64] = parts;
-    if (!payloadB64 || !signatureB64) return null;
-
     const subtle = getSubtleCrypto();
     const publicKey = await subtle.importKey(
       'spki',
@@ -105,13 +101,29 @@ async function verifyCompactSignedToken(
     const signingInput = new TextEncoder().encode(payloadB64);
     const signatureBytes = base64UrlToUint8Array(signatureB64);
 
-    const signatureValid = await subtle.verify(
+    return await subtle.verify(
       { name: 'ECDSA', hash: 'SHA-256' },
       publicKey,
       signatureBytes,
       signingInput
     );
+  } catch {
+    return false;
+  }
+}
 
+async function verifyCompactSignedToken(
+  token: string,
+  publicKeyPem: string
+): Promise<Record<string, unknown> | null> {
+  if (!token || !publicKeyPem) return null;
+
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payloadB64, signatureB64] = parts;
+
+    const signatureValid = await verifyCompactSignatureParts(payloadB64, signatureB64, publicKeyPem);
     if (!signatureValid) return null;
 
     const payloadJson = new TextDecoder().decode(base64UrlToUint8Array(payloadB64));
@@ -122,6 +134,65 @@ async function verifyCompactSignedToken(
     return parsed as Record<string, unknown>;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Generates a 32-byte cryptographically random lowercase hex nonce for signing healthchecks.
+ */
+export function generateHealthcheckNonce(): string {
+  const cryptoApi = globalThis.crypto;
+  if (!cryptoApi?.getRandomValues) {
+    throw new Error('Cryptographic random generator is unavailable.');
+  }
+  const bytes = new Uint8Array(32);
+  cryptoApi.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+/**
+ * Verifies an ECDSA P-256 (SHA-256) signing-healthcheck signature over the exact
+ * returned base64url payload bytes (without reconstructing or modifying payload bytes)
+ * and confirms the decoded payload matches the expected purpose and client nonce.
+ */
+export async function verifyHealthcheckSignature(
+  payload: string,
+  signature: string,
+  expectedNonce: string,
+  publicKeyPem: string
+): Promise<boolean> {
+  if (
+    typeof payload !== 'string' ||
+    typeof signature !== 'string' ||
+    typeof expectedNonce !== 'string' ||
+    !/^[0-9a-f]{32,64}$/.test(expectedNonce) ||
+    !payload ||
+    !signature ||
+    !publicKeyPem
+  ) {
+    return false;
+  }
+
+  const signatureValid = await verifyCompactSignatureParts(payload, signature, publicKeyPem);
+  if (!signatureValid) return false;
+
+  try {
+    const payloadJson = new TextDecoder().decode(base64UrlToUint8Array(payload));
+    const parsed = JSON.parse(payloadJson) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return false;
+    }
+    const obj = parsed as Record<string, unknown>;
+    return (
+      Object.keys(obj).length === 3 &&
+      obj.v === 1 &&
+      obj.purpose === 'signing_healthcheck' &&
+      obj.nonce === expectedNonce
+    );
+  } catch {
+    return false;
   }
 }
 

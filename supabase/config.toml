@@ -8,3 +8,6 @@ verify_jwt = false
 
 [functions.admin-licenses]
 verify_jwt = false
+
+[functions.signing-healthcheck]
+verify_jwt = false

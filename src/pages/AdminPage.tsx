@@ -32,6 +32,7 @@ import {
   type AdminCampaignRecord,
   type AdminLicenseRecord,
 } from '../license/adminService';
+import type { SigningHealthcheckResult } from '../license/types';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import {
@@ -116,11 +117,16 @@ export const AdminPage: React.FC = () => {
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
+  // Read-only owner signing healthcheck state (stores PASS/FAIL outcome only, never nonces/signatures)
+  const [healthcheckBusy, setHealthcheckBusy] = useState(false);
+  const [healthcheckResult, setHealthcheckResult] = useState<SigningHealthcheckResult | null>(null);
+
   const handleAuthFailure = useCallback(
     (err: unknown) => {
       if (err instanceof AdminAuthError && (err.code === 'UNAUTHORIZED' || err.code === 'FORBIDDEN')) {
         setSession(null);
         setLicenses([]);
+        setHealthcheckResult(null);
         setLoginError(err.message);
         return;
       }
@@ -213,7 +219,30 @@ export const AdminPage: React.FC = () => {
     setSelectedCampaignId(null);
     setActiveTab('lifetime');
     setGeneratedKeyOnce(null);
+    setHealthcheckResult(null);
     showToast('تم تسجيل الخروج من لوحة الإدارة.', 'info');
+  };
+
+  const handleSigningHealthcheck = async () => {
+    if (!session || healthcheckBusy) return;
+    setHealthcheckBusy(true);
+    try {
+      const result = await service.runSigningHealthcheck(session.accessToken);
+      setHealthcheckResult(result);
+    } catch (err) {
+      if (err instanceof AdminAuthError && (err.code === 'UNAUTHORIZED' || err.code === 'FORBIDDEN')) {
+        handleAuthFailure(err);
+        return;
+      }
+      setHealthcheckResult({
+        ok: false,
+        status: 'FAIL',
+        message: err instanceof Error ? err.message : 'تعذر إتمام فحص التوقيع.',
+        checkedAt: new Date().toISOString(),
+      });
+    } finally {
+      setHealthcheckBusy(false);
+    }
   };
 
   const handleGenerateSubmit = async (e: React.FormEvent) => {
@@ -546,6 +575,20 @@ export const AdminPage: React.FC = () => {
               />
               تحديث
             </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleSigningHealthcheck}
+              disabled={healthcheckBusy}
+              data-testid="signing-healthcheck-btn"
+            >
+              {healthcheckBusy ? (
+                <Loader2 className="w-4 h-4 animate-spin text-emerald-500" />
+              ) : (
+                <Shield className="w-4 h-4 text-emerald-500" />
+              )}
+              فحص التوقيع
+            </Button>
             {activeTab === 'lifetime' && (
               <Button variant="emerald" size="sm" onClick={() => setGenerateOpen(true)}>
                 <Plus className="w-4 h-4" />
@@ -604,6 +647,29 @@ export const AdminPage: React.FC = () => {
             )}
           </button>
         </div>
+
+        {healthcheckResult && (
+          <Card
+            data-testid="signing-healthcheck-result"
+            className={`flex flex-wrap items-center justify-between gap-3 py-3 px-4 border ${
+              healthcheckResult.ok
+                ? 'border-emerald-500/40 bg-emerald-500/5'
+                : 'border-rose-500/40 bg-rose-500/5'
+            }`}
+          >
+            <div className="flex items-center gap-2.5 text-sm">
+              <Badge tone={healthcheckResult.ok ? 'profit' : 'loss'}>
+                {healthcheckResult.status}
+              </Badge>
+              <span className="font-semibold text-slate-900 dark:text-white">
+                {healthcheckResult.message}
+              </span>
+            </div>
+            <span className="text-xs text-slate-500 dark:text-slate-400" dir="ltr">
+              {formatDateTimeEgypt(healthcheckResult.checkedAt)}
+            </span>
+          </Card>
+        )}
 
         {activeTab === 'campaigns' ? (
           <div className="space-y-5">

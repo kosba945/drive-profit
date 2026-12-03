@@ -32,6 +32,18 @@ export interface ServerTimeAttestationPayload {
   seq: number;
 }
 
+export const SIGNING_HEALTHCHECK_PURPOSE = 'signing_healthcheck' as const;
+
+export interface SigningHealthcheckPayload {
+  v: 1;
+  purpose: typeof SIGNING_HEALTHCHECK_PURPOSE;
+  nonce: string;
+}
+
+export function isValidHealthcheckNonce(nonce: unknown): nonce is string {
+  return typeof nonce === 'string' && /^[0-9a-f]{32,64}$/.test(nonce);
+}
+
 export function normalizeLicenseKey(rawKey: string): string {
   const cleaned = rawKey.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (cleaned.startsWith('DP') && cleaned.length === 14) {
@@ -194,6 +206,30 @@ export async function signServerTimeAttestation(
   privateKeyPem: string
 ): Promise<string> {
   return await signCompactPayload(payload, privateKeyPem);
+}
+
+/**
+ * Signs an owner-only Production signing healthcheck challenge using the exact
+ * ECDSA P-256 / SHA-256 compact payload implementation used by license receipts.
+ */
+export async function signHealthcheckChallenge(
+  nonce: string,
+  privateKeyPem: string
+): Promise<{ payload: string; signature: string }> {
+  const payloadObj: SigningHealthcheckPayload = {
+    v: 1,
+    purpose: SIGNING_HEALTHCHECK_PURPOSE,
+    nonce,
+  };
+  const token = await signCompactPayload(payloadObj, privateKeyPem);
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0 || dotIdx >= token.length - 1) {
+    throw new Error('Unexpected compact signature format');
+  }
+  return {
+    payload: token.slice(0, dotIdx),
+    signature: token.slice(dotIdx + 1),
+  };
 }
 
 export async function verifyActivationReceipt(
