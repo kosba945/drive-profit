@@ -30,7 +30,7 @@ type DateFilter = 'all' | 'today' | 'week' | 'month' | 'custom';
 type ProfitFilter = 'all' | 'profitable' | 'loss' | 'with_empty';
 
 export const TripsPage: React.FC = () => {
-  const { trips, movementsByTripId, settings } = useAppData();
+  const { trips, movementsByTripId, settings, fuelAnalytics } = useAppData();
 
   const [tripModalOpen, setTripModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -41,9 +41,12 @@ export const TripsPage: React.FC = () => {
 
   const breakdowns = useMemo(() => {
     return trips.map((trip) =>
-      calculateTripBreakdown(trip, movementsByTripId.get(trip.id) ?? [], settings.accountingMode)
+      calculateTripBreakdown(trip, movementsByTripId.get(trip.id) ?? [], {
+        actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
+        settings,
+      })
     );
-  }, [trips, movementsByTripId, settings.accountingMode]);
+  }, [trips, movementsByTripId, settings, fuelAnalytics.actualFuelCostPerKm]);
 
   const filtered = useMemo(() => {
     const now = new Date();

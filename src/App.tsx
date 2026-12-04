@@ -38,6 +38,7 @@ export const App: React.FC = () => {
                         <Route path="/trips/:id" element={<TripDetailPage />} />
                         <Route path="/fuel" element={<FuelPage />} />
                         <Route path="/maintenance" element={<MaintenancePage />} />
+                        <Route path="/expenses" element={<Navigate to="/maintenance" replace />} />
                         <Route path="/reports" element={<ReportsPage />} />
                         <Route path="/settings" element={<SettingsPage />} />
                         <Route path="*" element={<Navigate to="/" replace />} />

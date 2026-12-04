@@ -20,24 +20,20 @@ import {
   Cell,
 } from 'recharts';
 import { useAppData } from '../hooks/useAppData';
+import { useMidnightRollover } from '../hooks/useMidnightRollover';
 import {
   calculateFuelAnalytics,
   calculatePeriodSummary,
-  endOfDay,
-  endOfMonth,
-  endOfWeekEgypt,
   isDateInRange,
-  startOfDay,
-  startOfMonth,
-  startOfWeekEgypt,
 } from '../utils/calculations';
+import { formatDateEgypt, formatEGP, formatKm, formatNumber } from '../utils/formatters';
 import {
-  formatDateEgypt,
-  formatEGP,
-  formatKm,
-  formatNumber,
-  formatShortDayEgypt,
-} from '../utils/formatters';
+  buildDailyReportRows,
+  buildMonthlyWeeklyBreakdown,
+  buildReportCsvExport,
+  getReportPeriodRange,
+  type ReportMode,
+} from '../utils/reports';
 import { downloadCsv } from '../utils/csvExport';
 import { useToast } from '../context/ToastContext';
 import { PageHeader } from '../components/layout/PageHeader';
@@ -46,36 +42,20 @@ import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 
-type ReportMode = 'weekly' | 'monthly';
-
 export const ReportsPage: React.FC = () => {
   const { trips, emptyMovements, fuelRecords, maintenanceRecords, settings, fuelAnalytics } =
     useAppData();
   const { showToast } = useToast();
+  const now = useMidnightRollover();
 
   const [mode, setMode] = useState<ReportMode>('weekly');
   const [weekOffset, setWeekOffset] = useState(0);
   const [monthOffset, setMonthOffset] = useState(0);
 
-  const { periodStart, periodEnd, periodLabel } = useMemo(() => {
-    const now = new Date();
-    if (mode === 'weekly') {
-      const ref = new Date(now);
-      ref.setDate(ref.getDate() + weekOffset * 7);
-      const s = startOfWeekEgypt(ref);
-      const e = endOfWeekEgypt(ref);
-      return {
-        periodStart: s,
-        periodEnd: e,
-        periodLabel: `${formatDateEgypt(s.toISOString())} — ${formatDateEgypt(e.toISOString())}`,
-      };
-    }
-    const ref = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1);
-    const s = startOfMonth(ref);
-    const e = endOfMonth(ref);
-    const label = new Intl.DateTimeFormat('ar-EG', { month: 'long', year: 'numeric' }).format(ref);
-    return { periodStart: s, periodEnd: e, periodLabel: label };
-  }, [mode, weekOffset, monthOffset]);
+  const { periodStart, periodEnd, periodLabel } = useMemo(
+    () => getReportPeriodRange({ mode, weekOffset, monthOffset, referenceDate: now }),
+    [mode, weekOffset, monthOffset, now]
+  );
 
   const summary = useMemo(
     () =>
@@ -107,96 +87,45 @@ export const ReportsPage: React.FC = () => {
   }, [fuelRecords, periodStart, periodEnd]);
 
   // Daily chart data for the selected week or month
-  const dailyBreakdown = useMemo(() => {
-    const rows: Array<{
-      date: string;
-      label: string;
-      revenue: number;
-      commission: number;
-      operating: number;
-      profit: number;
-      paidKm: number;
-      emptyKm: number;
-      trips: number;
-    }> = [];
-
-    const cursor = new Date(periodStart);
-    while (cursor <= periodEnd) {
-      const daySummary = calculatePeriodSummary({
+  const dailyBreakdown = useMemo(
+    () =>
+      buildDailyReportRows({
+        mode,
+        periodStart,
+        periodEnd,
         trips,
         emptyMovements,
         fuelRecords,
         maintenanceRecords,
         settings,
-        startDate: startOfDay(cursor),
-        endDate: endOfDay(cursor),
         actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
-      });
-      rows.push({
-        date: cursor.toISOString().slice(0, 10),
-        label:
-          mode === 'weekly'
-            ? formatShortDayEgypt(cursor.toISOString())
-            : String(cursor.getDate()),
-        revenue: daySummary.totalRevenue,
-        commission: daySummary.totalCommission,
-        operating: daySummary.totalOperatingExpenses,
-        profit: daySummary.netProfit,
-        paidKm: daySummary.paidDistance,
-        emptyKm: daySummary.emptyDistance,
-        trips: daySummary.tripCount,
-      });
-      cursor.setDate(cursor.getDate() + 1);
-    }
-    return rows;
-  }, [
-    periodStart,
-    periodEnd,
-    trips,
-    emptyMovements,
-    fuelRecords,
-    maintenanceRecords,
-    settings,
-    mode,
-    fuelAnalytics.actualFuelCostPerKm,
-  ]);
+      }),
+    [
+      mode,
+      periodStart,
+      periodEnd,
+      trips,
+      emptyMovements,
+      fuelRecords,
+      maintenanceRecords,
+      settings,
+      fuelAnalytics.actualFuelCostPerKm,
+    ]
+  );
 
   // Weekly breakdown inside monthly report
   const monthlyWeeklyBreakdown = useMemo(() => {
     if (mode !== 'monthly') return [];
-    const weeks: Array<{ label: string; revenue: number; profit: number; km: number; trips: number }> = [];
-    let cursor = new Date(periodStart);
-    let idx = 1;
-    while (cursor <= periodEnd) {
-      const wStart = startOfDay(cursor);
-      const wEndCandidate = new Date(cursor);
-      wEndCandidate.setDate(wEndCandidate.getDate() + 6);
-      const wEnd = wEndCandidate > periodEnd ? periodEnd : endOfDay(wEndCandidate);
-
-      const s = calculatePeriodSummary({
-        trips,
-        emptyMovements,
-        fuelRecords,
-        maintenanceRecords,
-        settings,
-        startDate: wStart,
-        endDate: wEnd,
-        actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
-      });
-
-      weeks.push({
-        label: `الأسبوع ${idx}`,
-        revenue: s.totalRevenue,
-        profit: s.netProfit,
-        km: s.totalDistance,
-        trips: s.tripCount,
-      });
-
-      cursor = new Date(wEnd);
-      cursor.setDate(cursor.getDate() + 1);
-      idx += 1;
-    }
-    return weeks;
+    return buildMonthlyWeeklyBreakdown({
+      periodStart,
+      periodEnd,
+      trips,
+      emptyMovements,
+      fuelRecords,
+      maintenanceRecords,
+      settings,
+      actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
+    });
   }, [
     mode,
     periodStart,
@@ -215,40 +144,13 @@ export const ReportsPage: React.FC = () => {
   );
 
   const handleExportCsv = () => {
-    const headers = [
-      'التاريخ',
-      'عدد الرحلات',
-      'الإيرادات (ج.م)',
-      'العمولة (ج.م)',
-      'تكلفة التشغيل (ج.م)',
-      'صافي الربح (ج.م)',
-      'كم مدفوعة',
-      'كم فاضية',
-    ];
-    const rows = dailyBreakdown.map((d) => [
-      d.date,
-      d.trips,
-      d.revenue,
-      d.commission,
-      d.operating,
-      d.profit,
-      d.paidKm,
-      d.emptyKm,
-    ]);
-    rows.push([
-      'الإجمالي',
-      summary.tripCount,
-      summary.totalRevenue,
-      summary.totalCommission,
-      summary.totalOperatingExpenses,
-      summary.netProfit,
-      summary.paidDistance,
-      summary.emptyDistance,
-    ]);
-
-    const filePrefix = mode === 'weekly' ? 'drive-profit-weekly' : 'drive-profit-monthly';
-    const stamp = periodStart.toISOString().slice(0, 10);
-    downloadCsv(`${filePrefix}-${stamp}.csv`, headers, rows);
+    const { filename, headers, rows } = buildReportCsvExport({
+      mode,
+      periodStart,
+      summary,
+      dailyBreakdown,
+    });
+    downloadCsv(filename, headers, rows);
     showToast('تم تصدير التقرير بصيغة CSV بنجاح.');
   };
 
@@ -355,7 +257,7 @@ export const ReportsPage: React.FC = () => {
           title="المصاريف التشغيلية"
           value={formatEGP(summary.totalOperatingExpenses)}
           subtitle={
-            settings.accountingMode === 'per_km' ? 'حسب تكلفة الكيلومتر' : 'بنزين فعلي + صيانة'
+            summary.accountingMode === 'per_km' ? 'حسب تكلفة الكيلومتر' : 'بنزين فعلي + صيانة'
           }
           tone="loss"
         />
@@ -390,10 +292,10 @@ export const ReportsPage: React.FC = () => {
         />
         <StatCard
           compact
-          title="مصاريف الصيانة المسجلة"
+          title="مصاريف العربية (غير الوقود)"
           value={formatEGP(summary.maintenanceSpending)}
           subtitle={
-            settings.accountingMode === 'per_km' ? 'للمتابعة (غير مخصومة مرتين)' : 'مضمنة في المصاريف'
+            summary.accountingMode === 'per_km' ? 'للمتابعة (غير مخصومة مرتين)' : 'مضمنة في المصاريف'
           }
           icon={<Wrench className="w-4 h-4" />}
         />

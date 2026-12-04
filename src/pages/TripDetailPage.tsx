@@ -33,7 +33,7 @@ import type { EmptyMovement } from '../types/models';
 export const TripDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { trips, movementsByTripId, settings } = useAppData();
+  const { trips, movementsByTripId, settings, fuelAnalytics } = useAppData();
   const { showToast } = useToast();
 
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -51,8 +51,11 @@ export const TripDetailPage: React.FC = () => {
 
   const breakdown = useMemo(() => {
     if (!trip) return null;
-    return calculateTripBreakdown(trip, linkedMovements, settings.accountingMode);
-  }, [trip, linkedMovements, settings.accountingMode]);
+    return calculateTripBreakdown(trip, linkedMovements, {
+      actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
+      settings,
+    });
+  }, [trip, linkedMovements, settings, fuelAnalytics.actualFuelCostPerKm]);
 
   if (!trip || !breakdown) {
     return (
@@ -229,7 +232,8 @@ export const TripDetailPage: React.FC = () => {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 px-1">
           <span>
             لقطة الإعدادات المحفوظة للرحلة: عمولة {trip.commissionRateSnapshot}% • تكلفة{' '}
-            {breakdown.costPerKmUsed} ج.م/كم
+            {breakdown.costPerKmUsed} ج.م/كم (
+            {breakdown.accountingMode === 'per_km' ? 'حسب الكيلومتر' : 'بنزين فعلي'})
           </span>
           <span className="num-tabular font-semibold">
             إجمالي المسافة: {formatKm(breakdown.totalDistance)} ({formatKm(breakdown.paidDistance)}{' '}

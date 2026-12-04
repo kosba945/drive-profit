@@ -1,4 +1,5 @@
 import Dexie, { type EntityTable } from 'dexie';
+import { normalizeVehicleExpenseRecord } from '../utils/vehicleExpenses';
 import type {
   AppSettings,
   EmptyMovement,
@@ -37,6 +38,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   profitableThresholdPerKm: 2.5,
   lowProfitThresholdPerKm: 0.5,
   backupReminderDays: 7,
+  customExpenseCategories: [],
 };
 
 export class DriveProfitDatabase extends Dexie {
@@ -57,6 +59,30 @@ export class DriveProfitDatabase extends Dexie {
       maintenanceRecords: 'id, vehicleId, date, odometer, category, nextServiceDate',
       settings: 'id',
     });
+    this.version(2)
+      .stores({
+        vehicles: 'id, make, model, createdAt',
+        trips: 'id, vehicleId, date, platform, createdAt',
+        emptyMovements: 'id, tripId, date, createdAt',
+        fuelRecords: 'id, vehicleId, date, odometer, fullTank',
+        maintenanceRecords:
+          'id, vehicleId, date, odometer, category, expenseGroup, subcategory, nextServiceDate',
+        settings: 'id',
+      })
+      .upgrade(async (tx) => {
+        const settingsRow = await tx.table('settings').get(DEFAULT_SETTINGS_ID);
+        const customCategories = Array.isArray(settingsRow?.customExpenseCategories)
+          ? settingsRow.customExpenseCategories
+          : [];
+        await tx
+          .table('maintenanceRecords')
+          .toCollection()
+          .modify((record: MaintenanceRecord) => {
+            const normalized = normalizeVehicleExpenseRecord(record, customCategories);
+            record.expenseGroup = normalized.expenseGroup;
+            record.subcategory = normalized.subcategory;
+          });
+      });
   }
 }
 
@@ -121,7 +147,7 @@ export async function saveTripWithOptionalEmptyReturn(
 ): Promise<void> {
   await database.transaction('rw', database.trips, database.emptyMovements, async () => {
     await database.trips.put(trip);
-    if (emptyReturnDistance > 0) {
+      if (emptyReturnDistance > 0) {
       const movement: EmptyMovement = {
         id: createId('empty'),
         tripId: trip.id,
@@ -135,4 +161,51 @@ export async function saveTripWithOptionalEmptyReturn(
       await database.emptyMovements.add(movement);
     }
   });
+}
+
+export interface ModeBTransitionPayload {
+  nextVehicle: Vehicle;
+  nextSettings: AppSettings;
+}
+
+/**
+ * Atomically deletes all operational records (trips, empty movements, fuel logs, vehicle expenses)
+ * and transitions vehicle & application settings from Mode A (per_km) to Mode B (detailed)
+ * in a single Dexie rw transaction. Preserves license data (localStorage), vehicle profile,
+ * essential settings, and custom expense categories. Rolls back cleanly on error.
+ */
+export async function transitionToDetailedAccountingModeWithReset(
+  payload: ModeBTransitionPayload,
+  database: DriveProfitDatabase = db
+): Promise<void> {
+  await database.transaction(
+    'rw',
+    [
+      database.trips,
+      database.emptyMovements,
+      database.fuelRecords,
+      database.maintenanceRecords,
+      database.vehicles,
+      database.settings,
+    ],
+    async () => {
+      await Promise.all([
+        database.trips.clear(),
+        database.emptyMovements.clear(),
+        database.fuelRecords.clear(),
+        database.maintenanceRecords.clear(),
+      ]);
+
+      await database.vehicles.put({
+        ...payload.nextVehicle,
+        accountingMode: 'detailed',
+      });
+
+      await database.settings.put({
+        ...payload.nextSettings,
+        id: DEFAULT_SETTINGS_ID,
+        accountingMode: 'detailed',
+      });
+    }
+  );
 }

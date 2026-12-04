@@ -2,7 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { createId, db, saveTripWithOptionalEmptyReturn } from '../../db/database';
 import { useAppData } from '../../hooks/useAppData';
 import { useToast } from '../../context/ToastContext';
-import { calculateTripOffer } from '../../utils/calculations';
+import {
+  buildTripSnapshotFields,
+  calculateTripOffer,
+  resolveTripCostPerKm,
+} from '../../utils/calculations';
 import { formatEGP, formatKm, PLATFORM_LABELS, toDateTimeLocalValue } from '../../utils/formatters';
 import { Modal } from '../ui/Modal';
 import { Input, Select } from '../ui/Input';
@@ -72,13 +76,23 @@ export const TripFormModal: React.FC<TripFormModalProps> = ({
     }
   }, [open, editingTrip, initialValues]);
 
+  const creationSnapshots = buildTripSnapshotFields({
+    settings,
+    fuelAnalytics,
+    initialCommissionRate: initialValues?.commissionRate,
+    initialOperatingCostPerKm: initialValues?.operatingCostPerKm,
+  });
+
   const effectiveCommission = editingTrip
     ? editingTrip.commissionRateSnapshot
-    : initialValues?.commissionRate ?? settings.commissionRate;
+    : creationSnapshots.commissionRateSnapshot;
 
   const effectiveOperatingCost = editingTrip
-    ? editingTrip.operatingCostSnapshot
-    : initialValues?.operatingCostPerKm ?? settings.operatingCostPerKm;
+    ? resolveTripCostPerKm(editingTrip, {
+        actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
+        settings,
+      })
+    : creationSnapshots.operatingCostSnapshot;
 
   const preview = useMemo(
     () =>
@@ -149,12 +163,7 @@ export const TripFormModal: React.FC<TripFormModalProps> = ({
           destination: destination.trim(),
           fare: fareNum,
           paidDistance: distNum,
-          commissionRateSnapshot: effectiveCommission,
-          operatingCostSnapshot: effectiveOperatingCost,
-          accountingModeSnapshot: settings.accountingMode,
-          fuelPriceSnapshot: fuelAnalytics.latestPricePerLiter ?? settings.fuelPrice,
-          fuelConsumptionSnapshot:
-            fuelAnalytics.averageConsumptionPer100Km ?? settings.fuelConsumption,
+          ...creationSnapshots,
           notes: notes.trim() || undefined,
           createdAt: now,
           updatedAt: now,

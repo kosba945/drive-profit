@@ -8,7 +8,11 @@ import {
   db,
   initializeDatabase,
 } from '../db/database';
-import { calculateFuelAnalytics, calculateMaintenanceReminders } from '../utils/calculations';
+import {
+  calculateFuelAnalytics,
+  calculateMaintenanceReminders,
+  calculateVehicleExpenseAnalytics,
+} from '../utils/calculations';
 import type {
   AppSettings,
   EmptyMovement,
@@ -38,9 +42,9 @@ export function useAppData() {
 
   const vehicles = useLiveQuery(() => db.vehicles.toArray(), [], [] as Vehicle[]);
   const settingsRecord = useLiveQuery(
-    () => db.settings.get(DEFAULT_SETTINGS_ID),
+    () => db.settings.get(DEFAULT_SETTINGS_ID).then((rec) => rec ?? DEFAULT_SETTINGS),
     [],
-    DEFAULT_SETTINGS as AppSettings
+    undefined
   );
   const trips = useLiveQuery(
     () => db.trips.orderBy('date').reverse().toArray(),
@@ -52,16 +56,19 @@ export function useAppData() {
     [],
     [] as EmptyMovement[]
   );
-  const fuelRecords = useLiveQuery(
+  const fuelRecordsQuery = useLiveQuery(
     () => db.fuelRecords.orderBy('date').reverse().toArray(),
     [],
-    [] as FuelRecord[]
+    undefined
   );
   const maintenanceRecords = useLiveQuery(
     () => db.maintenanceRecords.orderBy('date').reverse().toArray(),
     [],
     [] as MaintenanceRecord[]
   );
+
+  const hydrated =
+    ready && settingsRecord !== undefined && fuelRecordsQuery !== undefined;
 
   const vehicle: Vehicle = useMemo(() => {
     return vehicles.find((v) => v.id === DEFAULT_VEHICLE_ID) ?? vehicles[0] ?? DEFAULT_VEHICLE;
@@ -70,6 +77,10 @@ export function useAppData() {
   const settings: AppSettings = useMemo(() => {
     return settingsRecord ?? DEFAULT_SETTINGS;
   }, [settingsRecord]);
+
+  const fuelRecords: FuelRecord[] = useMemo(() => {
+    return fuelRecordsQuery ?? [];
+  }, [fuelRecordsQuery]);
 
   const fuelAnalytics = useMemo(() => calculateFuelAnalytics(fuelRecords), [fuelRecords]);
 
@@ -85,6 +96,23 @@ export function useAppData() {
     [maintenanceRecords, latestOdometer]
   );
 
+  const customExpenseCategories = useMemo(
+    () => settings.customExpenseCategories ?? [],
+    [settings.customExpenseCategories]
+  );
+
+  const expenseAnalytics = useMemo(
+    () =>
+      calculateVehicleExpenseAnalytics({
+        expenses: maintenanceRecords,
+        fuelRecords,
+        trips,
+        emptyMovements,
+        customCategories: customExpenseCategories,
+      }),
+    [maintenanceRecords, fuelRecords, trips, emptyMovements, customExpenseCategories]
+  );
+
   const movementsByTripId = useMemo(() => {
     const map = new Map<string, EmptyMovement[]>();
     for (const mov of emptyMovements) {
@@ -97,6 +125,7 @@ export function useAppData() {
 
   return {
     ready,
+    hydrated,
     vehicle,
     settings,
     trips,
@@ -105,6 +134,8 @@ export function useAppData() {
     fuelRecords,
     maintenanceRecords,
     fuelAnalytics,
+    expenseAnalytics,
+    customExpenseCategories,
     latestOdometer,
     maintenanceReminders,
   };

@@ -23,13 +23,14 @@ import { useAppData } from '../../hooks/useAppData';
 import { usePwaInstall } from '../../hooks/usePwaInstall';
 import { formatCairoDateTime, formatRemainingTimeArabic } from '../../utils/formatters';
 import { InstallGuideModal } from '../pwa/InstallGuideModal';
+import { WhatsAppSupportLink } from '../ui/WhatsAppSupportLink';
 
 const NAV_ITEMS = [
   { to: '/', label: 'الرئيسية', icon: LayoutDashboard },
   { to: '/calculator', label: 'حاسبة المشوار', icon: Calculator },
   { to: '/trips', label: 'الرحلات', icon: Route },
   { to: '/fuel', label: 'البنزين', icon: Fuel },
-  { to: '/maintenance', label: 'الصيانة', icon: Wrench },
+  { to: '/maintenance', label: 'مصاريف العربية', icon: Wrench },
   { to: '/reports', label: 'التقارير', icon: BarChart3 },
   { to: '/settings', label: 'الإعدادات', icon: Settings },
 ];
@@ -114,6 +115,12 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         </nav>
 
         <div className="p-4 border-t border-navy-800 space-y-2">
+          <WhatsAppSupportLink
+            size="sm"
+            fullWidth
+            onDarkSurface
+            testId="sidebar-whatsapp-support-link"
+          />
           {!isInstalled && (
             <button
               type="button"
@@ -158,6 +165,11 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             </div>
 
             <div className="flex items-center gap-1.5">
+              <WhatsAppSupportLink
+                size="sm"
+                compactOnMobile
+                testId="mobile-whatsapp-support-link"
+              />
               {!isInstalled && (
                 <button
                   type="button"

@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  ExternalLink,
   Fuel,
   Gift,
   Info,
@@ -38,8 +37,9 @@ import {
 } from '../../license/receiptCrypto';
 import { formatCairoDateTime } from '../../utils/formatters';
 import { Button } from '../ui/Button';
+import { WHATSAPP_SUPPORT_URL, WhatsAppSupportLink } from '../ui/WhatsAppSupportLink';
 
-export const WHATSAPP_SUPPORT_URL = 'https://wa.me/201020686336';
+export { WHATSAPP_SUPPORT_URL };
 
 const BENEFITS = [
   { icon: Calculator, label: 'حساب ربح كل مشوار' },
@@ -563,17 +563,7 @@ export const ActivationScreen: React.FC = () => {
               </div>
             </div>
 
-            <a
-              href={WHATSAPP_SUPPORT_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="whatsapp-support-link"
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-emerald-500/45 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-extrabold whitespace-nowrap transition-colors shrink-0"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>تواصل عبر واتساب</span>
-              <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            <WhatsAppSupportLink testId="whatsapp-support-link" />
           </div>
         </main>
       </div>

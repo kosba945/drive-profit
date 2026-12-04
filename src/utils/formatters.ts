@@ -1,4 +1,8 @@
-import type { MaintenanceCategory, RidePlatform, TripRecommendation } from '../types/models';
+import type { RidePlatform, TripRecommendation } from '../types/models';
+import { CAIRO_TIME_ZONE, formatCairoDateKey } from './cairoDate';
+import { EXPENSE_SUBCATEGORY_LABELS } from './vehicleExpenses';
+
+export { CAIRO_TIME_ZONE, formatCairoDateKey };
 
 export function formatEGP(amount: number, showSign = false): string {
   const num = Number.isFinite(amount) ? amount : 0;
@@ -26,6 +30,7 @@ export function formatDateEgypt(isoDate: string): string {
   const d = new Date(isoDate);
   if (Number.isNaN(d.getTime())) return isoDate;
   return new Intl.DateTimeFormat('ar-EG', {
+    timeZone: CAIRO_TIME_ZONE,
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -36,6 +41,7 @@ export function formatDateTimeEgypt(isoDate: string): string {
   const d = new Date(isoDate);
   if (Number.isNaN(d.getTime())) return isoDate;
   return new Intl.DateTimeFormat('ar-EG', {
+    timeZone: CAIRO_TIME_ZONE,
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -82,9 +88,29 @@ export function formatShortDayEgypt(isoDate: string): string {
   const d = new Date(isoDate);
   if (Number.isNaN(d.getTime())) return isoDate;
   return new Intl.DateTimeFormat('ar-EG', {
+    timeZone: CAIRO_TIME_ZONE,
     weekday: 'short',
     day: 'numeric',
     month: 'numeric',
+  }).format(d);
+}
+
+export function formatMonthYearEgypt(isoDate: string): string {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  return new Intl.DateTimeFormat('ar-EG', {
+    timeZone: CAIRO_TIME_ZONE,
+    month: 'long',
+    year: 'numeric',
+  }).format(d);
+}
+
+export function formatShortMonthEgypt(isoDate: string): string {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  return new Intl.DateTimeFormat('ar-EG', {
+    timeZone: CAIRO_TIME_ZONE,
+    month: 'short',
   }).format(d);
 }
 
@@ -100,18 +126,7 @@ export function toDateInputValue(isoDate?: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-export const MAINTENANCE_CATEGORY_LABELS: Record<MaintenanceCategory, string> = {
-  engine_oil: 'زيت المحرك',
-  oil_filter: 'فلتر الزيت',
-  air_filter: 'فلتر الهواء',
-  fuel_filter: 'فلتر البنزين',
-  tires: 'إطارات (كاوتش)',
-  brakes: 'فرامل (تيل وطنابير)',
-  suspension: 'عفشة ومساعدين',
-  transmission: 'صيانة الفتيس',
-  engine_repairs: 'إصلاحات المحرك',
-  other: 'صيانة أخرى',
-};
+export const MAINTENANCE_CATEGORY_LABELS: Record<string, string> = EXPENSE_SUBCATEGORY_LABELS;
 
 export const PLATFORM_LABELS: Record<RidePlatform, string> = {
   inDrive: 'inDrive',

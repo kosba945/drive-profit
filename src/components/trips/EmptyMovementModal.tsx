@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { createId, db } from '../../db/database';
+import { useAppData } from '../../hooks/useAppData';
 import { useToast } from '../../context/ToastContext';
-import { round2 } from '../../utils/calculations';
+import { resolveTripCostPerKm, round2 } from '../../utils/calculations';
 import { formatEGP, toDateTimeLocalValue } from '../../utils/formatters';
 import { Modal } from '../ui/Modal';
 import { Input } from '../ui/Input';
@@ -21,6 +22,7 @@ export const EmptyMovementModal: React.FC<EmptyMovementModalProps> = ({
   trip,
   editingMovement,
 }) => {
+  const { settings, fuelAnalytics } = useAppData();
   const { showToast } = useToast();
 
   const [date, setDate] = useState(toDateTimeLocalValue(trip.date));
@@ -50,7 +52,11 @@ export const EmptyMovementModal: React.FC<EmptyMovementModalProps> = ({
   }, [open, editingMovement, trip]);
 
   const distNum = parseFloat(distance) || 0;
-  const estimatedCost = round2(distNum * trip.operatingCostSnapshot);
+  const costPerKmUsed = resolveTripCostPerKm(trip, {
+    actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
+    settings,
+  });
+  const estimatedCost = round2(distNum * costPerKmUsed);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

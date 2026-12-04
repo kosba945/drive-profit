@@ -10,7 +10,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useAppData } from '../hooks/useAppData';
-import { calculateTripOffer } from '../utils/calculations';
+import {
+  calculateTripOffer,
+  getEffectiveCalculatorCostPerKm,
+  parseCalculatorNumericInput,
+  reconcileOfferRateInput,
+} from '../utils/calculations';
 import { formatEGP, formatKm, formatNumber, RECOMMENDATION_META } from '../utils/formatters';
 import { PageHeader } from '../components/layout/PageHeader';
 import { Card } from '../components/ui/Card';
@@ -26,37 +31,102 @@ interface SavedOfferComparison {
   result: CalculatorResult;
 }
 
+interface SyncedRateState {
+  value: string;
+  isManuallyEdited: boolean;
+  hasCompletedInitialHydration: boolean;
+  prevSettingValue: number;
+}
+
+function useSyncedOfferRate(defaultValue: number, isHydrated: boolean) {
+  const [state, setState] = useState<SyncedRateState>(() => ({
+    value: String(defaultValue),
+    isManuallyEdited: false,
+    hasCompletedInitialHydration: isHydrated,
+    prevSettingValue: defaultValue,
+  }));
+
+  useEffect(() => {
+    setState((prev) => {
+      const decision = reconcileOfferRateInput({
+        currentInput: prev.value,
+        isManuallyEdited: prev.isManuallyEdited,
+        isHydrated,
+        hasCompletedInitialHydration: prev.hasCompletedInitialHydration,
+        prevSettingValue: prev.prevSettingValue,
+        nextSettingValue: defaultValue,
+      });
+      if (
+        decision.nextValue === prev.value &&
+        decision.nextIsManuallyEdited === prev.isManuallyEdited &&
+        decision.nextHasCompletedInitialHydration === prev.hasCompletedInitialHydration &&
+        Object.is(decision.nextPrevSettingValue, prev.prevSettingValue)
+      ) {
+        return prev;
+      }
+      return {
+        value: decision.nextValue,
+        isManuallyEdited: decision.nextIsManuallyEdited,
+        hasCompletedInitialHydration: decision.nextHasCompletedInitialHydration,
+        prevSettingValue: decision.nextPrevSettingValue,
+      };
+    });
+  }, [defaultValue, isHydrated]);
+
+  const setValue = (nextValue: string) => {
+    setState((prev) => ({ ...prev, value: nextValue, isManuallyEdited: true }));
+  };
+
+  const reset = () => {
+    setState({
+      value: String(defaultValue),
+      isManuallyEdited: false,
+      hasCompletedInitialHydration: isHydrated,
+      prevSettingValue: defaultValue,
+    });
+  };
+
+  return [state.value, setValue, reset] as const;
+}
+
 export const CalculatorPage: React.FC = () => {
-  const { settings } = useAppData();
+  const { settings, fuelAnalytics, hydrated } = useAppData();
+
+  const defaultCommissionRate = settings.commissionRate;
+  const defaultOperatingCostPerKm = useMemo(
+    () => getEffectiveCalculatorCostPerKm(settings, fuelAnalytics.actualFuelCostPerKm),
+    [settings, fuelAnalytics.actualFuelCostPerKm]
+  );
 
   const [fare, setFare] = useState<string>('');
   const [paidDistance, setPaidDistance] = useState<string>('');
   const [emptyReturnDistance, setEmptyReturnDistance] = useState<string>('0');
   const [additionalEmptyDistance, setAdditionalEmptyDistance] = useState<string>('0');
-  const [commissionRate, setCommissionRate] = useState<string>(String(settings.commissionRate));
-  const [operatingCostPerKm, setOperatingCostPerKm] = useState<string>(
-    String(settings.operatingCostPerKm)
+  const [commissionRate, setCommissionRate, resetCommissionRate] = useSyncedOfferRate(
+    defaultCommissionRate,
+    hydrated
+  );
+  const [operatingCostPerKm, setOperatingCostPerKm, resetOperatingCostPerKm] = useSyncedOfferRate(
+    defaultOperatingCostPerKm,
+    hydrated
   );
 
   const [comparisons, setComparisons] = useState<SavedOfferComparison[]>([]);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
 
-  // Keep defaults synced when settings load initially if user hasn't modified
-  useEffect(() => {
-    setCommissionRate(String(settings.commissionRate));
-    setOperatingCostPerKm(String(settings.operatingCostPerKm));
-  }, [settings.commissionRate, settings.operatingCostPerKm]);
+  const parsedCommissionRate = parseCalculatorNumericInput(commissionRate);
+  const parsedOperatingCostPerKm = parseCalculatorNumericInput(operatingCostPerKm);
 
   const result = useMemo(
     () =>
       calculateTripOffer(
         {
-          fare: parseFloat(fare) || 0,
-          paidDistance: parseFloat(paidDistance) || 0,
-          emptyReturnDistance: parseFloat(emptyReturnDistance) || 0,
-          additionalEmptyDistance: parseFloat(additionalEmptyDistance) || 0,
-          commissionRate: parseFloat(commissionRate) || 0,
-          operatingCostPerKm: parseFloat(operatingCostPerKm) || 0,
+          fare: parseCalculatorNumericInput(fare),
+          paidDistance: parseCalculatorNumericInput(paidDistance),
+          emptyReturnDistance: parseCalculatorNumericInput(emptyReturnDistance),
+          additionalEmptyDistance: parseCalculatorNumericInput(additionalEmptyDistance),
+          commissionRate: parsedCommissionRate,
+          operatingCostPerKm: parsedOperatingCostPerKm,
         },
         {
           profitableThresholdPerKm: settings.profitableThresholdPerKm,
@@ -68,8 +138,8 @@ export const CalculatorPage: React.FC = () => {
       paidDistance,
       emptyReturnDistance,
       additionalEmptyDistance,
-      commissionRate,
-      operatingCostPerKm,
+      parsedCommissionRate,
+      parsedOperatingCostPerKm,
       settings.profitableThresholdPerKm,
       settings.lowProfitThresholdPerKm,
     ]
@@ -83,8 +153,8 @@ export const CalculatorPage: React.FC = () => {
     setPaidDistance('');
     setEmptyReturnDistance('0');
     setAdditionalEmptyDistance('0');
-    setCommissionRate(String(settings.commissionRate));
-    setOperatingCostPerKm(String(settings.operatingCostPerKm));
+    resetCommissionRate();
+    resetOperatingCostPerKm();
   };
 
   const handleCompareAnother = () => {
@@ -189,12 +259,23 @@ export const CalculatorPage: React.FC = () => {
               onChange={(e) => setCommissionRate(e.target.value)}
             />
             <Input
-              label="تكلفة تشغيل السيارة / كم"
+              label={
+                settings.accountingMode === 'detailed'
+                  ? 'تكلفة البنزين / كم'
+                  : 'تكلفة تشغيل السيارة / كم'
+              }
               type="number"
               inputMode="decimal"
               step="any"
               min="0"
               suffix="ج.م/كم"
+              hint={
+                settings.accountingMode === 'detailed'
+                  ? fuelAnalytics.actualFuelCostPerKm !== null
+                    ? 'محسوبة من متوسط التفويل الفعلي (تفويل لتفويل)'
+                    : 'محسوبة من إعدادات استهلاك وسعر البنزين'
+                  : undefined
+              }
               value={operatingCostPerKm}
               onChange={(e) => setOperatingCostPerKm(e.target.value)}
             />
@@ -319,7 +400,7 @@ export const CalculatorPage: React.FC = () => {
                     </div>
                   </div>
                   <div className="p-3 rounded-xl bg-white/70 dark:bg-navy-900/70">
-                    <div className="text-slate-500 dark:text-slate-400">العمولة ({commissionRate}%)</div>
+                    <div className="text-slate-500 dark:text-slate-400">العمولة ({formatNumber(parsedCommissionRate, 2)}%)</div>
                     <div className="num-tabular font-bold text-sm text-amber-600 dark:text-amber-400 mt-0.5">
                       -{formatEGP(result.commission)}
                     </div>
@@ -352,7 +433,10 @@ export const CalculatorPage: React.FC = () => {
 
                 <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-white/70 dark:bg-navy-900/70 text-xs">
                   <span className="text-slate-600 dark:text-slate-300 font-semibold">
-                    تكلفة تشغيل السيارة المقدرة ({formatKm(result.totalDistance)} × {operatingCostPerKm} ج.م)
+                    {settings.accountingMode === 'detailed'
+                      ? 'تكلفة البنزين المقدرة'
+                      : 'تكلفة تشغيل السيارة المقدرة'}{' '}
+                    ({formatKm(result.totalDistance)} × {formatNumber(parsedOperatingCostPerKm, 2)} ج.م)
                   </span>
                   <span className="num-tabular font-extrabold text-rose-600 dark:text-rose-400 text-sm">
                     -{formatEGP(result.estimatedOperatingCost)}
@@ -429,8 +513,8 @@ export const CalculatorPage: React.FC = () => {
           fare: result.grossFare,
           paidDistance: result.paidDistance,
           emptyReturnDistance: result.emptyDistance,
-          commissionRate: parseFloat(commissionRate) || settings.commissionRate,
-          operatingCostPerKm: parseFloat(operatingCostPerKm) || settings.operatingCostPerKm,
+          commissionRate: parsedCommissionRate,
+          operatingCostPerKm: parsedOperatingCostPerKm,
         }}
       />
     </div>

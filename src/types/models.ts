@@ -1,6 +1,65 @@
 export type AccountingMode = 'per_km' | 'detailed';
 
-export type MaintenanceCategory =
+export type ExpenseGroupId =
+  | 'periodic_maintenance'
+  | 'repairs'
+  | 'tires_wheels'
+  | 'cleaning_care'
+  | 'legal_admin'
+  | 'operating';
+
+export type ExpenseBuiltInSubcategory =
+  // A. Periodic Maintenance
+  | 'engine_oil'
+  | 'oil_filter'
+  | 'air_filter'
+  | 'cabin_filter'
+  | 'fuel_filter'
+  | 'transmission_oil'
+  | 'brake_fluid'
+  | 'coolant'
+  | 'spark_plugs'
+  | 'brake_pads'
+  | 'belts_hoses'
+  // B. Repairs
+  | 'engine_repairs'
+  | 'transmission'
+  | 'suspension'
+  | 'brakes'
+  | 'electrical'
+  | 'battery'
+  | 'air_conditioning'
+  | 'cooling_system'
+  | 'clutch'
+  | 'bodywork_paint'
+  // C. Tires and Wheels
+  | 'tire_purchase'
+  | 'tire_repair'
+  | 'wheel_balancing'
+  | 'wheel_alignment'
+  | 'rim_repair'
+  | 'spare_tire'
+  // D. Cleaning and Care
+  | 'car_wash'
+  | 'interior_cleaning'
+  | 'polishing'
+  | 'engine_cleaning'
+  | 'upholstery_cleaning'
+  // E. Legal and Administrative
+  | 'license_renewal'
+  | 'insurance'
+  | 'technical_inspection'
+  | 'traffic_fines'
+  | 'government_fees'
+  // F. Operating Expenses
+  | 'parking'
+  | 'garage'
+  | 'tolls'
+  | 'road_fees'
+  | 'subscriptions'
+  | 'other_operating';
+
+export type LegacyMaintenanceCategory =
   | 'engine_oil'
   | 'oil_filter'
   | 'air_filter'
@@ -11,6 +70,30 @@ export type MaintenanceCategory =
   | 'transmission'
   | 'engine_repairs'
   | 'other';
+
+export type MaintenanceCategory =
+  | ExpenseBuiltInSubcategory
+  | LegacyMaintenanceCategory
+  | (string & {});
+
+export interface CustomExpenseCategory {
+  id: string;
+  groupId: ExpenseGroupId;
+  label: string;
+  createdAt: string;
+}
+
+export interface ExpenseAttachment {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+export interface ExpenseRecurrence {
+  enabled: boolean;
+  intervalMonths?: number;
+  intervalKm?: number;
+}
 
 export type RidePlatform = 'inDrive' | 'Uber' | 'Careem' | 'DiDi' | 'Private' | 'Other';
 
@@ -41,6 +124,7 @@ export interface Trip {
   paidDistance: number;
   commissionRateSnapshot: number;
   operatingCostSnapshot: number;
+  detailedFuelCostSnapshot?: number;
   accountingModeSnapshot: AccountingMode;
   fuelPriceSnapshot: number;
   fuelConsumptionSnapshot: number;
@@ -80,15 +164,24 @@ export interface MaintenanceRecord {
   date: string; // ISO string
   odometer: number;
   category: MaintenanceCategory;
+  expenseGroup?: ExpenseGroupId;
+  subcategory?: string;
+  customCategoryLabel?: string;
   amount: number;
   description: string;
   serviceProvider?: string;
+  attachment?: ExpenseAttachment;
+  recurrence?: ExpenseRecurrence;
   nextServiceDate?: string;
   nextServiceOdometer?: number;
+  accountingModeSnapshot?: AccountingMode;
   completed?: boolean;
   completedAt?: string;
   createdAt: string;
+  updatedAt?: string;
 }
+
+export type VehicleExpenseRecord = MaintenanceRecord;
 
 export interface AppSettings {
   id: string; // singleton 'default'
@@ -103,6 +196,7 @@ export interface AppSettings {
   lowProfitThresholdPerKm: number;
   lastBackupAt?: string;
   backupReminderDays: number;
+  customExpenseCategories?: CustomExpenseCategory[];
 }
 
 export interface CalculatorInput {
@@ -193,6 +287,36 @@ export interface PeriodSummary {
   fuelSpending: number;
   maintenanceSpending: number;
   accountingMode: AccountingMode;
+}
+
+export interface ExpenseGroupSummary {
+  groupId: ExpenseGroupId;
+  label: string;
+  amount: number;
+  count: number;
+  percentage: number;
+}
+
+export interface MonthlyExpenseTrendPoint {
+  monthKey: string;
+  label: string;
+  vehicleExpenses: number;
+  fuelExpenses: number;
+  combinedExpenses: number;
+}
+
+export interface VehicleExpenseAnalytics {
+  totalExpenses: number;
+  monthlyExpenses: number;
+  yearlyExpenses: number;
+  totalFuelExpenses: number;
+  monthlyFuelExpenses: number;
+  yearlyFuelExpenses: number;
+  totalTrackedKm: number;
+  expenseCostPerKm: number;
+  fuelCostPerKmTracked: number;
+  byGroup: ExpenseGroupSummary[];
+  monthlyTrends: MonthlyExpenseTrendPoint[];
 }
 
 export interface BackupPayload {

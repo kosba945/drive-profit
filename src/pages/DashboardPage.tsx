@@ -31,29 +31,36 @@ import {
   Legend,
 } from 'recharts';
 import { useAppData } from '../hooks/useAppData';
+import { useMidnightRollover } from '../hooks/useMidnightRollover';
 import {
   calculatePeriodSummary,
   calculateTripBreakdown,
-  endOfDay,
-  endOfMonth,
-  endOfWeekEgypt,
   round2,
-  startOfDay,
-  startOfMonth,
-  startOfWeekEgypt,
 } from '../utils/calculations';
+import {
+  endOfCairoDay,
+  endOfCairoMonth,
+  endOfCairoWeek,
+  getCairoDateParts,
+  shiftCairoDays,
+  startOfCairoDay,
+  startOfCairoMonth,
+  startOfCairoWeek,
+} from '../utils/cairoDate';
 import {
   formatDateEgypt,
   formatEGP,
   formatKm,
   formatNumber,
   formatShortDayEgypt,
-  MAINTENANCE_CATEGORY_LABELS,
+  formatShortMonthEgypt,
 } from '../utils/formatters';
+import { getExpenseCategoryLabel } from '../utils/vehicleExpenses';
 import { PageHeader } from '../components/layout/PageHeader';
 import { StatCard } from '../components/ui/StatCard';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
+import { WhatsAppSupportLink } from '../components/ui/WhatsAppSupportLink';
 import { Badge } from '../components/ui/Badge';
 import { EmptyState } from '../components/ui/EmptyState';
 import { TripFormModal } from '../components/trips/TripFormModal';
@@ -69,13 +76,15 @@ export const DashboardPage: React.FC = () => {
     maintenanceRecords,
     settings,
     fuelAnalytics,
+    expenseAnalytics,
+    customExpenseCategories,
     maintenanceReminders,
   } = useAppData();
 
   const [tripModalOpen, setTripModalOpen] = useState(false);
   const [chartTab, setChartTab] = useState<ChartTab>('daily');
 
-  const now = useMemo(() => new Date(), []);
+  const now = useMidnightRollover();
 
   const todaySummary = useMemo(
     () =>
@@ -85,8 +94,8 @@ export const DashboardPage: React.FC = () => {
         fuelRecords,
         maintenanceRecords,
         settings,
-        startDate: startOfDay(now),
-        endDate: endOfDay(now),
+        startDate: startOfCairoDay(now),
+        endDate: endOfCairoDay(now),
         actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
       }),
     [trips, emptyMovements, fuelRecords, maintenanceRecords, settings, now, fuelAnalytics.actualFuelCostPerKm]
@@ -100,8 +109,8 @@ export const DashboardPage: React.FC = () => {
         fuelRecords,
         maintenanceRecords,
         settings,
-        startDate: startOfWeekEgypt(now),
-        endDate: endOfWeekEgypt(now),
+        startDate: startOfCairoWeek(now),
+        endDate: endOfCairoWeek(now),
         actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
       }),
     [trips, emptyMovements, fuelRecords, maintenanceRecords, settings, now, fuelAnalytics.actualFuelCostPerKm]
@@ -115,8 +124,8 @@ export const DashboardPage: React.FC = () => {
         fuelRecords,
         maintenanceRecords,
         settings,
-        startDate: startOfMonth(now),
-        endDate: endOfMonth(now),
+        startDate: startOfCairoMonth(now),
+        endDate: endOfCairoMonth(now),
         actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
       }),
     [trips, emptyMovements, fuelRecords, maintenanceRecords, settings, now, fuelAnalytics.actualFuelCostPerKm]
@@ -131,16 +140,15 @@ export const DashboardPage: React.FC = () => {
   const dailySeries = useMemo(() => {
     const items: Array<{ label: string; iso: string; profit: number; revenue: number; trips: number }> = [];
     for (let i = 6; i >= 0; i--) {
-      const d = new Date(now);
-      d.setDate(d.getDate() - i);
+      const d = shiftCairoDays(now, -i);
       const summary = calculatePeriodSummary({
         trips,
         emptyMovements,
         fuelRecords,
         maintenanceRecords,
         settings,
-        startDate: startOfDay(d),
-        endDate: endOfDay(d),
+        startDate: startOfCairoDay(d),
+        endDate: endOfCairoDay(d),
         actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
       });
       items.push({
@@ -157,10 +165,10 @@ export const DashboardPage: React.FC = () => {
   const weeklySeries = useMemo(() => {
     const items: Array<{ label: string; profit: number; revenue: number }> = [];
     for (let i = 5; i >= 0; i--) {
-      const ref = new Date(now);
-      ref.setDate(ref.getDate() - i * 7);
-      const ws = startOfWeekEgypt(ref);
-      const we = endOfWeekEgypt(ref);
+      const ref = shiftCairoDays(now, -i * 7);
+      const ws = startOfCairoWeek(ref);
+      const we = endOfCairoWeek(ref);
+      const wsParts = getCairoDateParts(ws);
       const summary = calculatePeriodSummary({
         trips,
         emptyMovements,
@@ -172,7 +180,7 @@ export const DashboardPage: React.FC = () => {
         actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
       });
       items.push({
-        label: i === 0 ? 'هذا الأسبوع' : `${ws.getDate()}/${ws.getMonth() + 1}`,
+        label: i === 0 ? 'هذا الأسبوع' : `${wsParts.day}/${wsParts.month}`,
         profit: summary.netProfit,
         revenue: summary.totalRevenue,
       });
@@ -183,19 +191,19 @@ export const DashboardPage: React.FC = () => {
   const monthlySeries = useMemo(() => {
     const items: Array<{ label: string; profit: number; revenue: number }> = [];
     for (let i = 5; i >= 0; i--) {
-      const ref = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const mStart = startOfCairoMonth(now, -i);
       const summary = calculatePeriodSummary({
         trips,
         emptyMovements,
         fuelRecords,
         maintenanceRecords,
         settings,
-        startDate: startOfMonth(ref),
-        endDate: endOfMonth(ref),
+        startDate: mStart,
+        endDate: endOfCairoMonth(now, -i),
         actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
       });
       items.push({
-        label: new Intl.DateTimeFormat('ar-EG', { month: 'short' }).format(ref),
+        label: formatShortMonthEgypt(mStart.toISOString()),
         profit: summary.netProfit,
         revenue: summary.totalRevenue,
       });
@@ -220,9 +228,12 @@ export const DashboardPage: React.FC = () => {
 
   const recentTrips = useMemo(() => {
     return trips.slice(0, 5).map((trip) =>
-      calculateTripBreakdown(trip, movementsByTripId.get(trip.id) ?? [], settings.accountingMode)
+      calculateTripBreakdown(trip, movementsByTripId.get(trip.id) ?? [], {
+        actualFuelCostPerKm: fuelAnalytics.actualFuelCostPerKm,
+        settings,
+      })
     );
-  }, [trips, movementsByTripId, settings.accountingMode]);
+  }, [trips, movementsByTripId, settings, fuelAnalytics.actualFuelCostPerKm]);
 
   const activeChartData =
     chartTab === 'daily' ? dailySeries : chartTab === 'weekly' ? weeklySeries : monthlySeries;
@@ -238,6 +249,7 @@ export const DashboardPage: React.FC = () => {
         }`}
         actions={
           <>
+            <WhatsAppSupportLink size="sm" testId="dashboard-whatsapp-support-link" />
             <Link to="/calculator">
               <Button variant="secondary" size="sm">
                 <Calculator className="w-4 h-4" />
@@ -305,7 +317,7 @@ export const DashboardPage: React.FC = () => {
           title="إجمالي تكاليف التشغيل (الشهر)"
           value={formatEGP(monthSummary.totalOperatingExpenses)}
           subtitle={
-            settings.accountingMode === 'per_km'
+            monthSummary.accountingMode === 'per_km'
               ? 'حسب تكلفة الكيلومتر (بدون خصم مزدوج)'
               : 'بنزين فعلي + صيانة مسجلة'
           }
@@ -649,21 +661,35 @@ export const DashboardPage: React.FC = () => {
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
               <Wrench className="w-5 h-5 text-amber-500" />
-              الصيانة القادمة والتنبيهات
+              مصاريف العربية والتنبيهات
             </h2>
             <Link
               to="/maintenance"
               className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
             >
-              إدارة الصيانة
+              إدارة المصاريف
               <ArrowLeft className="w-3.5 h-3.5" />
             </Link>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 mb-3 text-xs">
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-navy-950/60 border border-slate-200/70 dark:border-navy-800">
+              <div className="text-slate-500 dark:text-slate-400">مصاريف الشهر</div>
+              <div className="num-tabular font-extrabold text-slate-900 dark:text-white mt-0.5">
+                {formatEGP(expenseAnalytics.monthlyExpenses)}
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-navy-950/60 border border-slate-200/70 dark:border-navy-800">
+              <div className="text-slate-500 dark:text-slate-400">مصاريف السنة</div>
+              <div className="num-tabular font-extrabold text-slate-900 dark:text-white mt-0.5">
+                {formatEGP(expenseAnalytics.yearlyExpenses)}
+              </div>
+            </div>
           </div>
           {maintenanceReminders.length === 0 ? (
             <EmptyState
               icon={<Wrench className="w-6 h-6" />}
-              title="لا توجد تنبيهات صيانة حالياً"
-              description="أضف سجلات الصيانة مع موعد أو عداد الصيانة القادمة ليتم تنبيهك مبكراً."
+              title="لا توجد تنبيهات مصاريف حالياً"
+              description="أضف سجلات مصاريف العربية مع موعد أو عداد التذكير القادم لمتابعتها مبكراً."
             />
           ) : (
             <div className="space-y-2.5">
@@ -684,7 +710,7 @@ export const DashboardPage: React.FC = () => {
                         <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
                       )}
                       <span className="text-sm font-bold text-slate-900 dark:text-white truncate">
-                        {MAINTENANCE_CATEGORY_LABELS[rem.record.category]}
+                        {getExpenseCategoryLabel(rem.record, customExpenseCategories)}
                       </span>
                     </div>
                     <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
@@ -706,10 +732,10 @@ export const DashboardPage: React.FC = () => {
                     }
                   >
                     {rem.status === 'overdue'
-                      ? 'متأخرة'
+                      ? 'متأخر'
                       : rem.status === 'upcoming'
-                        ? 'قريبة'
-                        : 'مجدولة'}
+                        ? 'قريب'
+                        : 'مجدول'}
                   </Badge>
                 </div>
               ))}

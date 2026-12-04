@@ -257,11 +257,34 @@ describe('Drive Profit — Core Financial Calculations', () => {
     expect(summaryModeA.fuelSpending).toBe(510);
     expect(summaryModeA.maintenanceSpending).toBe(200);
 
-    // Mode B: detailed -> Fuel cost per km = 2.0 (override), 60 km * 2 = 120, plus Maint = 200 => 320.
-    // Net Profit = 500 - 50 - 320 = 130. Fuel log (510) is NOT deducted twice!
-    const summaryModeB = calculatePeriodSummary({
+    // Switching global setting to detailed does NOT recalculate the historical per_km trip
+    const summaryModeAUnderDetailedSettings = calculatePeriodSummary({
       trips: [trip],
       emptyMovements: [mov],
+      fuelRecords: [fuel],
+      maintenanceRecords: [maint],
+      settings: { ...DEFAULT_SETTINGS, accountingMode: 'detailed' },
+      startDate: startOfDay(tripDate),
+      endDate: endOfDay(tripDate),
+      actualFuelCostPerKm: 2,
+    });
+    expect(summaryModeAUnderDetailedSettings.totalOperatingExpenses).toBe(360);
+    expect(summaryModeAUnderDetailedSettings.netProfit).toBe(90);
+
+    // Mode B: trip created in detailed mode -> Fuel cost per km = 2.0, 60 km * 2 = 120, plus Maint = 200 => 320.
+    // Net Profit = 500 - 50 - 320 = 130. Fuel log (510) is NOT deducted twice!
+    const detailedTrip = makeTrip({
+      id: 'trip_mode_b',
+      date: tripDate.toISOString(),
+      fare: 500,
+      paidDistance: 40,
+      accountingModeSnapshot: 'detailed',
+      detailedFuelCostSnapshot: 2,
+    });
+    const detailedMov: EmptyMovement = { ...mov, tripId: detailedTrip.id };
+    const summaryModeB = calculatePeriodSummary({
+      trips: [detailedTrip],
+      emptyMovements: [detailedMov],
       fuelRecords: [fuel],
       maintenanceRecords: [maint],
       settings: { ...DEFAULT_SETTINGS, accountingMode: 'detailed' },

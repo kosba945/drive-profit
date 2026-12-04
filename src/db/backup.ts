@@ -5,6 +5,7 @@ import {
   type DriveProfitDatabase,
   db,
 } from './database';
+import { normalizeVehicleExpenseRecord } from '../utils/vehicleExpenses';
 import type { BackupPayload } from '../types/models';
 
 export const BACKUP_SCHEMA_VERSION = 1;
@@ -148,7 +149,20 @@ export async function restoreDatabaseFromBackup(
       ]);
 
       const vehicles = payload.data.vehicles.length > 0 ? payload.data.vehicles : [DEFAULT_VEHICLE];
-      const settings = payload.data.settings.length > 0 ? payload.data.settings : [DEFAULT_SETTINGS];
+      const settings =
+        payload.data.settings.length > 0
+          ? payload.data.settings.map((s) => ({
+              ...DEFAULT_SETTINGS,
+              ...s,
+              customExpenseCategories: Array.isArray(s.customExpenseCategories)
+                ? s.customExpenseCategories
+                : [],
+            }))
+          : [DEFAULT_SETTINGS];
+      const customCategories = settings.flatMap((s) => s.customExpenseCategories ?? []);
+      const normalizedExpenses = payload.data.maintenanceRecords.map((rec) =>
+        normalizeVehicleExpenseRecord(rec, customCategories)
+      );
 
       await database.vehicles.bulkAdd(vehicles);
       await database.settings.bulkAdd(settings);
@@ -159,8 +173,8 @@ export async function restoreDatabaseFromBackup(
       if (payload.data.fuelRecords.length > 0) {
         await database.fuelRecords.bulkAdd(payload.data.fuelRecords);
       }
-      if (payload.data.maintenanceRecords.length > 0) {
-        await database.maintenanceRecords.bulkAdd(payload.data.maintenanceRecords);
+      if (normalizedExpenses.length > 0) {
+        await database.maintenanceRecords.bulkAdd(normalizedExpenses);
       }
     }
   );
