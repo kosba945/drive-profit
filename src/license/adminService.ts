@@ -12,6 +12,13 @@ export interface AdminActivationInfo {
   reset_at: string | null;
 }
 
+export interface AdminCustomerInfo {
+  id: string;
+  full_name: string;
+  phone: string;
+  created_at: string;
+}
+
 export interface AdminLicenseRecord {
   id: string;
   key_prefix: string;
@@ -19,9 +26,13 @@ export interface AdminLicenseRecord {
   status: 'active' | 'revoked';
   max_devices: number;
   campaign_id?: string | null;
+  campaign_name?: string | null;
+  customer_id?: string | null;
+  customer?: AdminCustomerInfo | null;
   expires_at?: string | null;
   customer_name: string | null;
   customer_contact: string | null;
+  customer_phone?: string | null;
   notes: string | null;
   created_at: string;
   revoked_at: string | null;
@@ -41,6 +52,14 @@ export interface AdminCampaignRecord {
   is_expired: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface AdminPromoMaintenanceState {
+  key: 'promo_activation';
+  is_enabled: boolean;
+  reason: string | null;
+  updated_by: string | null;
+  updated_at: string | null;
 }
 
 export interface AdminAuthSession {
@@ -331,6 +350,30 @@ export class AdminLicenseService {
       campaignId,
     });
     return res.activations ?? [];
+  }
+
+  async getPromoMaintenance(accessToken: string): Promise<AdminPromoMaintenanceState> {
+    const res = await this.callAdminFunction<{ maintenance: AdminPromoMaintenanceState }>(
+      accessToken,
+      { action: 'get_promo_maintenance' }
+    );
+    return res.maintenance;
+  }
+
+  async setPromoMaintenance(
+    accessToken: string,
+    isEnabled: boolean,
+    reason?: string
+  ): Promise<AdminPromoMaintenanceState> {
+    const res = await this.callAdminFunction<{ maintenance: AdminPromoMaintenanceState }>(
+      accessToken,
+      {
+        action: 'set_promo_maintenance',
+        isEnabled,
+        ...(reason ? { reason } : {}),
+      }
+    );
+    return res.maintenance;
   }
 
   /**

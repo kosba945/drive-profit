@@ -11,13 +11,16 @@ type AdminAction =
   | 'reset_device'
   | 'list_campaigns'
   | 'toggle_campaign'
-  | 'list_campaign_activations';
+  | 'list_campaign_activations'
+  | 'get_promo_maintenance'
+  | 'set_promo_maintenance';
 
 interface AdminRequestBody {
   action?: AdminAction;
   licenseId?: string;
   campaignId?: string;
   isEnabled?: boolean;
+  reason?: string;
   planFilter?: 'lifetime' | 'promotional' | 'all';
   customerName?: string;
   customerContact?: string;
@@ -417,6 +420,64 @@ Deno.serve(async (req: Request) => {
       });
     }
 
+    if (action === 'get_promo_maintenance') {
+      const { data: state, error: stateErr } = await supabase
+        .from('promo_maintenance_state')
+        .select('key, is_enabled, reason, updated_by, updated_at')
+        .eq('key', 'promo_activation')
+        .maybeSingle();
+
+      if (stateErr) {
+        console.error('admin get_promo_maintenance error:', stateErr);
+        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+      }
+
+      return jsonResponse(req, {
+        ok: true,
+        maintenance: state ?? {
+          key: 'promo_activation',
+          is_enabled: true, // Fail-closed indicator if missing
+          reason: null,
+          updated_by: null,
+          updated_at: null,
+        },
+      });
+    }
+
+    if (action === 'set_promo_maintenance') {
+      if (typeof body.isEnabled !== 'boolean') {
+        return jsonResponse(req, { ok: false, code: 'INVALID_REQUEST' }, 400);
+      }
+
+      const reason =
+        typeof body.reason === 'string' && body.reason.trim()
+          ? body.reason.trim().slice(0, 200)
+          : null;
+      const nowIso = new Date().toISOString();
+
+      const { data: updated, error: updErr } = await supabase
+        .from('promo_maintenance_state')
+        .upsert(
+          {
+            key: 'promo_activation',
+            is_enabled: body.isEnabled,
+            reason,
+            updated_by: actor,
+            updated_at: nowIso,
+          },
+          { onConflict: 'key' }
+        )
+        .select('key, is_enabled, reason, updated_by, updated_at')
+        .single();
+
+      if (updErr || !updated) {
+        console.error('admin set_promo_maintenance error:', updErr);
+        return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
+      }
+
+      return jsonResponse(req, { ok: true, maintenance: updated });
+    }
+
     if (action === 'list_campaign_activations') {
       if (!isUuid(body.campaignId)) {
         return jsonResponse(req, { ok: false, code: 'INVALID_REQUEST' }, 400);
@@ -431,10 +492,19 @@ Deno.serve(async (req: Request) => {
           plan,
           status,
           campaign_id,
+          customer_id,
           expires_at,
+          customer_name,
+          customer_contact,
           created_at,
           revoked_at,
           updated_at,
+          customers (
+            id,
+            full_name,
+            phone,
+            created_at
+          ),
           license_activations (
             id,
             device_id,
@@ -443,6 +513,15 @@ Deno.serve(async (req: Request) => {
             last_verified_at,
             is_active,
             reset_at
+          ),
+          promotional_campaign_claims (
+            customer_id,
+            customer_phone,
+            claimed_at
+          ),
+          promotional_campaigns (
+            slug,
+            name
           )
         `
         )
@@ -455,7 +534,57 @@ Deno.serve(async (req: Request) => {
         return jsonResponse(req, { ok: false, code: 'SERVER_ERROR' }, 500);
       }
 
-      return jsonResponse(req, { ok: true, activations: activations ?? [] });
+      const normalizedActivations = (activations ?? []).map((row) => {
+        const record = row as Record<string, unknown>;
+        const rawCustomer = record.customers;
+        const customerObj = (Array.isArray(rawCustomer) ? rawCustomer[0] : rawCustomer) as
+          | { id?: string; full_name?: string; phone?: string; created_at?: string }
+          | null
+          | undefined;
+        const rawClaim = record.promotional_campaign_claims;
+        const claimObj = (Array.isArray(rawClaim) ? rawClaim[0] : rawClaim) as
+          | { customer_phone?: string | null }
+          | null
+          | undefined;
+        const rawCamp = record.promotional_campaigns;
+        const campObj = (Array.isArray(rawCamp) ? rawCamp[0] : rawCamp) as
+          | { slug?: string; name?: string }
+          | null
+          | undefined;
+
+        const customerPhone =
+          customerObj?.phone ??
+          claimObj?.customer_phone ??
+          (typeof record.customer_contact === 'string' ? record.customer_contact : null);
+        const customerName =
+          customerObj?.full_name ??
+          (typeof record.customer_name === 'string' ? record.customer_name : null);
+
+        const {
+          customers: _cust,
+          promotional_campaign_claims: _claims,
+          promotional_campaigns: _camp,
+          ...rest
+        } = record;
+
+        return {
+          ...rest,
+          customer:
+            customerObj && customerObj.id && customerObj.full_name && customerObj.phone
+              ? {
+                  id: customerObj.id,
+                  full_name: customerObj.full_name,
+                  phone: customerObj.phone,
+                  created_at: customerObj.created_at ?? '',
+                }
+              : null,
+          customer_name: customerName,
+          customer_phone: customerPhone,
+          campaign_name: campObj?.name ?? null,
+        };
+      });
+
+      return jsonResponse(req, { ok: true, activations: normalizedActivations });
     }
 
     return jsonResponse(req, { ok: false, code: 'UNKNOWN_ACTION' }, 400);

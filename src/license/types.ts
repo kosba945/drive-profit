@@ -60,6 +60,10 @@ export type LicenseGateStatus = 'loading' | 'active' | 'unlicensed' | 'revoked' 
 
 export type LicenseErrorCode =
   | 'INVALID_KEY'
+  | 'INVALID_NAME'
+  | 'INVALID_PHONE'
+  | 'CLIENT_UPDATE_REQUIRED'
+  | 'PROMO_MAINTENANCE'
   | 'LICENSE_REVOKED'
   | 'LICENSE_EXPIRED'
   | 'CAMPAIGN_DISABLED'
@@ -73,6 +77,11 @@ export type LicenseErrorCode =
   | 'DEVICE_RESET'
   | 'NETWORK_ERROR'
   | 'SERVER_ERROR';
+
+export interface ActivateOptions {
+  customerName?: string;
+  customerPhone?: string;
+}
 
 export interface ActivateResult {
   ok: boolean;

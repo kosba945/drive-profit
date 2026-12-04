@@ -5,6 +5,7 @@ import {
   shouldTriggerStartupOnlineVerify,
 } from '../license/licenseService';
 import type {
+  ActivateOptions,
   ActivateResult,
   ActivationReceiptPayload,
   LicenseGateStatus,
@@ -22,7 +23,7 @@ interface LicenseContextValue {
   lastVerifiedAt: string | null;
   noticeMessage: string | null;
   isConfigured: boolean;
-  activate: (licenseKey: string) => Promise<ActivateResult>;
+  activate: (licenseKey: string, options?: ActivateOptions) => Promise<ActivateResult>;
   verifyNow: () => Promise<VerifyOnlineResult>;
 }
 
@@ -156,9 +157,9 @@ export const LicenseProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [status, licenseInfo, service]);
 
   const activate = useCallback(
-    async (licenseKey: string): Promise<ActivateResult> => {
+    async (licenseKey: string, options?: ActivateOptions): Promise<ActivateResult> => {
       setNoticeMessage(null);
-      const res = await service.activateOnline(licenseKey);
+      const res = await service.activateOnline(licenseKey, options);
       if (res.ok && res.payload) {
         const nowIso = new Date().toISOString();
         setLicenseInfo(res.payload);

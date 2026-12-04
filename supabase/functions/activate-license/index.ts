@@ -12,6 +12,7 @@ import {
 } from '../_shared/crypto.ts';
 import { enforceRateLimit } from '../_shared/rateLimit.ts';
 import { createSupabaseAdminClient } from '../_shared/supabaseAdmin.ts';
+import { normalizeCustomerName, normalizeEgyptianPhone } from '../_shared/phone.ts';
 
 interface PromoClaimRow {
   outcome: string;
@@ -60,6 +61,8 @@ Deno.serve(async (req: Request) => {
       licenseKey?: string;
       deviceId?: string;
       deviceLabel?: string;
+      customerName?: string;
+      customerPhone?: string;
     };
     try {
       body = (await req.json()) as typeof body;
@@ -254,11 +257,77 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    // Fail-closed server-side maintenance guard for promotional activations
+    // (runs before client version/input checks; never touches Lifetime, verification, or existing claims)
+    const { data: maintState, error: maintErr } = await supabase
+      .from('promo_maintenance_state')
+      .select('is_enabled')
+      .eq('key', 'promo_activation')
+      .maybeSingle();
+
+    if (maintErr || !maintState || maintState.is_enabled !== false) {
+      if (maintErr) {
+        console.error('Promo maintenance lookup error (failing closed):', maintErr.code || 'unknown');
+      }
+      return jsonResponse(
+        req,
+        {
+          ok: false,
+          code: 'PROMO_MAINTENANCE',
+          message:
+            'خدمة تفعيل العروض الترويجية في صيانة مؤقتة لتحديث النظام. يرجى المحاولة بعد دقائق قليلة.',
+        },
+        503
+      );
+    }
+
+    // Legacy open tabs that submit promotional codes without any customer fields must update/refresh cleanly
+    if (body.customerName === undefined && body.customerPhone === undefined) {
+      return jsonResponse(
+        req,
+        {
+          ok: false,
+          code: 'CLIENT_UPDATE_REQUIRED',
+          updateRequired: true,
+          message: 'يتوفر تحديث مطلوب للتطبيق. يرجى تحديث الصفحة قبل تفعيل العرض الترويجي.',
+        },
+        426
+      );
+    }
+
+    const normalizedCustomerName = normalizeCustomerName(body.customerName);
+    if (!normalizedCustomerName) {
+      return jsonResponse(
+        req,
+        {
+          ok: false,
+          code: 'INVALID_NAME',
+          message: 'يرجى إدخال الاسم بالكامل بشكل صحيح (حرفان على الأقل).',
+        },
+        400
+      );
+    }
+
+    const normalizedCustomerPhone = normalizeEgyptianPhone(body.customerPhone);
+    if (!normalizedCustomerPhone) {
+      return jsonResponse(
+        req,
+        {
+          ok: false,
+          code: 'INVALID_PHONE',
+          message: 'يرجى إدخال رقم موبايل مصري صحيح (مثال: 010XXXXXXXX) للاستمرار.',
+        },
+        400
+      );
+    }
+
     const promoCodeHash = await sha256Hex(normalizedPromo);
     const { data: claimRows, error: claimErr } = await supabase.rpc('claim_promotional_license', {
       p_code_hash: promoCodeHash,
       p_device_id: deviceId,
       p_device_label: deviceLabel || null,
+      p_customer_phone: normalizedCustomerPhone,
+      p_customer_name: normalizedCustomerName,
     });
 
     if (claimErr || !Array.isArray(claimRows) || claimRows.length === 0) {
@@ -269,6 +338,37 @@ Deno.serve(async (req: Request) => {
     const claim = claimRows[0] as PromoClaimRow;
 
     switch (claim.outcome) {
+      case 'PROMO_MAINTENANCE':
+        return jsonResponse(
+          req,
+          {
+            ok: false,
+            code: 'PROMO_MAINTENANCE',
+            message:
+              'خدمة تفعيل العروض الترويجية في صيانة مؤقتة لتحديث النظام. يرجى المحاولة بعد دقائق قليلة.',
+          },
+          503
+        );
+      case 'INVALID_NAME':
+        return jsonResponse(
+          req,
+          {
+            ok: false,
+            code: 'INVALID_NAME',
+            message: 'يرجى إدخال الاسم بالكامل بشكل صحيح (حرفان على الأقل).',
+          },
+          400
+        );
+      case 'INVALID_PHONE':
+        return jsonResponse(
+          req,
+          {
+            ok: false,
+            code: 'INVALID_PHONE',
+            message: 'يرجى إدخال رقم موبايل مصري صحيح (مثال: 010XXXXXXXX) للاستمرار.',
+          },
+          400
+        );
       case 'INVALID_CODE':
       case 'INVALID_REQUEST':
         return jsonResponse(

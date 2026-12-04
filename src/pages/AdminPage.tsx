@@ -24,13 +24,20 @@ import {
   Download,
   Clock,
   Users,
+  User,
+  Phone,
 } from 'lucide-react';
+import {
+  formatEgyptianPhoneDisplay,
+  matchesEgyptianPhoneQuery,
+} from '../license/phone';
 import {
   AdminAuthError,
   AdminLicenseService,
   type AdminAuthSession,
   type AdminCampaignRecord,
   type AdminLicenseRecord,
+  type AdminPromoMaintenanceState,
 } from '../license/adminService';
 import type { SigningHealthcheckResult } from '../license/types';
 import { useTheme } from '../context/ThemeContext';
@@ -91,6 +98,8 @@ export const AdminPage: React.FC = () => {
   const [loadingCampaigns, setLoadingCampaigns] = useState(false);
   const [promoSearchQuery, setPromoSearchQuery] = useState('');
   const [promoStatusFilter, setPromoStatusFilter] = useState<PromoStatusFilter>('all');
+  const [promoMaintenance, setPromoMaintenance] = useState<AdminPromoMaintenanceState | null>(null);
+  const [maintenanceBusy, setMaintenanceBusy] = useState(false);
 
   // Generate modal state
   const [generateOpen, setGenerateOpen] = useState(false);
@@ -167,6 +176,10 @@ export const AdminPage: React.FC = () => {
         } else {
           setPromoActivations([]);
         }
+        void service
+          .getPromoMaintenance(token)
+          .then((state) => setPromoMaintenance(state))
+          .catch(() => {});
       } catch (err) {
         handleAuthFailure(err);
       } finally {
@@ -355,19 +368,36 @@ export const AdminPage: React.FC = () => {
       if (promoStatusFilter === 'revoked' && lic.status !== 'revoked') return false;
       if (q) {
         const dev = lic.license_activations?.[0];
-        const hay = [lic.id, dev?.device_id ?? '', dev?.device_label ?? '', lic.status]
+        const customerName = lic.customer?.full_name ?? lic.customer_name ?? '';
+        const phone = lic.customer?.phone ?? lic.customer_phone ?? lic.customer_contact ?? '';
+        const campaignName = lic.campaign_name ?? selectedCampaign?.name ?? '';
+        if (matchesEgyptianPhoneQuery(phone, promoSearchQuery)) {
+          return true;
+        }
+        const hay = [
+          lic.id,
+          customerName,
+          phone,
+          dev?.device_id ?? '',
+          dev?.device_label ?? '',
+          lic.status,
+          campaignName,
+        ]
           .join(' ')
           .toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [promoActivations, promoSearchQuery, promoStatusFilter]);
+  }, [promoActivations, promoSearchQuery, promoStatusFilter, selectedCampaign]);
 
   const handleExportCampaignCsv = () => {
     if (!selectedCampaign) return;
     const headers = [
       'License ID',
+      'Customer Name',
+      'Customer Phone',
+      'Campaign Name',
       'Campaign Slug',
       'Status',
       'Device Label',
@@ -379,8 +409,13 @@ export const AdminPage: React.FC = () => {
     ];
     const rows = promoActivations.map((lic) => {
       const dev = lic.license_activations?.[0];
+      const customerName = lic.customer?.full_name ?? lic.customer_name ?? '';
+      const customerPhone = lic.customer?.phone ?? lic.customer_phone ?? lic.customer_contact ?? '';
       return [
         sanitizeCsvFormulaCell(lic.id),
+        sanitizeCsvFormulaCell(customerName),
+        sanitizeCsvFormulaCell(customerPhone),
+        sanitizeCsvFormulaCell(lic.campaign_name ?? selectedCampaign.name),
         sanitizeCsvFormulaCell(selectedCampaign.slug),
         sanitizeCsvFormulaCell(lic.status),
         sanitizeCsvFormulaCell(dev?.device_label ?? ''),
@@ -392,7 +427,7 @@ export const AdminPage: React.FC = () => {
       ];
     });
     downloadCsv(`drive-profit-campaign-${selectedCampaign.slug}.csv`, headers, rows);
-    showToast('تم تصدير سجل تفعيلات الحملة (CSV) بنجاح.');
+    showToast('تم تصدير سجل عملاء الحملة (CSV) بنجاح.');
   };
 
   const stats = useMemo(() => {
@@ -673,6 +708,65 @@ export const AdminPage: React.FC = () => {
 
         {activeTab === 'campaigns' ? (
           <div className="space-y-5">
+            {promoMaintenance && (
+              <Card
+                data-testid="promo-maintenance-card"
+                className={`flex flex-wrap items-center justify-between gap-3 py-3 px-4 border ${
+                  promoMaintenance.is_enabled
+                    ? 'border-amber-500/45 bg-amber-500/10'
+                    : 'border-slate-200 dark:border-navy-800'
+                }`}
+              >
+                <div className="space-y-0.5 text-xs sm:text-sm">
+                  <div className="flex items-center gap-2 font-bold text-slate-900 dark:text-white">
+                    <Badge tone={promoMaintenance.is_enabled ? 'warn' : 'profit'}>
+                      {promoMaintenance.is_enabled ? 'صيانة مؤقتة مفعّلة' : 'التفعيل الترويجي مفتوح'}
+                    </Badge>
+                    <span>وضع صيانة تفعيل العروض الترويجية</span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    يمنع التفعيلات الترويجية الجديدة فقط أثناء التحديث دون التأثير على تراخيص مدى الحياة أو التحقق الحالي.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={promoMaintenance.is_enabled ? 'emerald' : 'secondary'}
+                  disabled={maintenanceBusy}
+                  data-testid="toggle-promo-maintenance-btn"
+                  onClick={async () => {
+                    if (!session || maintenanceBusy) return;
+                    setMaintenanceBusy(true);
+                    try {
+                      const next = !promoMaintenance.is_enabled;
+                      const updated = await service.setPromoMaintenance(
+                        session.accessToken,
+                        next,
+                        next ? 'تحديث مجدول للنظام' : undefined
+                      );
+                      setPromoMaintenance(updated);
+                      showToast(
+                        next
+                          ? 'تم تفعيل وضع صيانة العروض الترويجية مؤقتاً.'
+                          : 'تم إيقاف وضع الصيانة وإعادة فتح التفعيل الترويجي.'
+                      );
+                    } catch (err) {
+                      handleAuthFailure(err);
+                    } finally {
+                      setMaintenanceBusy(false);
+                    }
+                  }}
+                >
+                  {maintenanceBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Power className="w-3.5 h-3.5" />
+                  )}
+                  {promoMaintenance.is_enabled ? 'إنهاء وضع الصيانة' : 'تفعيل وضع الصيانة'}
+                </Button>
+              </Card>
+            )}
+
             {loadingCampaigns && !selectedCampaign ? (
               <Card className="py-12 text-center text-sm text-slate-500 flex items-center justify-center gap-2">
                 <Loader2 className="w-5 h-5 animate-spin text-emerald-500" />
@@ -814,7 +908,8 @@ export const AdminPage: React.FC = () => {
                     <Search className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="search"
-                      placeholder="ابحث بمعرّف الجهاز، نوع الجهاز، أو معرّف الترخيص..."
+                      data-testid="promo-search-input"
+                      placeholder="ابحث باسم العميل، رقم الموبايل (كامل أو جزئي)، معرّف الجهاز، أو اسم الحملة..."
                       value={promoSearchQuery}
                       onChange={(e) => setPromoSearchQuery(e.target.value)}
                       className="w-full rounded-xl bg-slate-50 dark:bg-navy-950/80 border border-slate-200 dark:border-navy-700 pr-10 pl-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-emerald-500"
@@ -870,10 +965,14 @@ export const AdminPage: React.FC = () => {
                     {filteredPromoActivations.map((lic) => {
                       const dev = lic.license_activations?.[0];
                       const isRevoked = lic.status === 'revoked';
+                      const customerName = lic.customer?.full_name ?? lic.customer_name ?? null;
+                      const customerPhone =
+                        lic.customer?.phone ?? lic.customer_phone ?? lic.customer_contact ?? null;
+                      const campaignDisplayName = lic.campaign_name ?? selectedCampaign.name;
                       return (
                         <Card key={lic.id} className="space-y-2.5">
                           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-                            <div className="space-y-1.5 min-w-0">
+                            <div className="space-y-2 min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span
                                   className="font-mono text-xs font-extrabold px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-navy-950 text-slate-900 dark:text-emerald-300"
@@ -886,10 +985,36 @@ export const AdminPage: React.FC = () => {
                                 ) : (
                                   <Badge tone="profit">نشط — ترويجي</Badge>
                                 )}
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-navy-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                  <Sparkles className="w-3 h-3 text-emerald-500" />
+                                  {campaignDisplayName}
+                                </span>
                                 <span className="text-xs text-slate-500 dark:text-slate-400">
                                   تفعيل: {formatDateTimeEgypt(dev?.activated_at ?? lic.created_at)}
                                 </span>
                               </div>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-navy-800 text-xs font-bold text-slate-900 dark:text-white">
+                                  <User className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                  {customerName || 'عميل قديم (بدون اسم مسجل)'}
+                                </span>
+                                {customerPhone ? (
+                                  <span
+                                    dir="ltr"
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300"
+                                  >
+                                    <Phone className="w-3.5 h-3.5 shrink-0" />
+                                    {formatEgyptianPhoneDisplay(customerPhone)}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-navy-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                    <Phone className="w-3.5 h-3.5 shrink-0" />
+                                    بدون رقم موبايل مسجل
+                                  </span>
+                                )}
+                              </div>
+
                               {dev && (
                                 <div className="p-2 rounded-xl bg-emerald-500/5 border border-emerald-500/20 text-xs flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
                                   <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-300">

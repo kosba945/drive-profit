@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { normalizeCustomerName, normalizeEgyptianPhone } from '../license/phone';
 import {
   isValidPromoCodeFormat,
   normalizeActivationInput,
@@ -32,6 +33,10 @@ import { sanitizeCsvFormulaCell } from '../utils/csvExport';
 // March 2, 2027 11:59:59 PM Africa/Cairo (UTC+2 EET)
 const CAMPAIGN_EXPIRES_AT = '2027-03-02T21:59:59.000Z';
 const TEST_PROMO_CODE = 'PROMO90TEST'; // Synthetic test code (never production code)
+const VALID_PROMO_OPTS = {
+  customerName: 'عميل حملة تجريبي',
+  customerPhone: '+201012345678',
+} as const;
 
 class MemoryStore implements KeyValueStore {
   private map = new Map<string, string>();
@@ -259,6 +264,14 @@ function createPromoBackendSimulator(privateKey: CryptoKey, initialCodeHash: str
       const normPromo = normalizePromoCode(rawKey);
       if (!isValidPromoCodeFormat(normPromo)) {
         return new Response(JSON.stringify({ ok: false, code: 'INVALID_KEY' }), { status: 400 });
+      }
+      const normName = normalizeCustomerName(body.customerName);
+      if (!normName) {
+        return new Response(JSON.stringify({ ok: false, code: 'INVALID_NAME' }), { status: 400 });
+      }
+      const normPhone = normalizeEgyptianPhone(body.customerPhone);
+      if (!normPhone) {
+        return new Response(JSON.stringify({ ok: false, code: 'INVALID_PHONE' }), { status: 400 });
       }
 
       const codeHash = await sha256Hex(normPromo);
@@ -721,13 +734,13 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
     });
 
     // 1. Invalid code consumes 0 slots
-    const invalidRes = await svc1.activateOnline('WRONG90CODE');
+    const invalidRes = await svc1.activateOnline('WRONG90CODE', VALID_PROMO_OPTS);
     expect(invalidRes.ok).toBe(false);
     expect(invalidRes.code).toBe('INVALID_KEY');
     expect(sim.campaign.activations_count).toBe(0);
 
     // 2. First valid activation succeeds
-    const first = await svc1.activateOnline(TEST_PROMO_CODE);
+    const first = await svc1.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     expect(first.ok).toBe(true);
     expect(first.payload?.plan).toBe('promotional');
     if (first.payload?.plan === 'promotional') {
@@ -736,7 +749,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
     expect(sim.campaign.activations_count).toBe(1);
 
     // 3. Repeat activation from SAME device is idempotent (still 1 slot!)
-    const repeat = await svc1.activateOnline(TEST_PROMO_CODE);
+    const repeat = await svc1.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     expect(repeat.ok).toBe(true);
     expect(sim.campaign.activations_count).toBe(1);
 
@@ -750,7 +763,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
       isOnline: () => true,
       nowFn: () => clientNow,
     });
-    const disRes = await svcDisabled.activateOnline(TEST_PROMO_CODE);
+    const disRes = await svcDisabled.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     expect(disRes.ok).toBe(false);
     expect(disRes.code).toBe('CAMPAIGN_DISABLED');
     expect(sim.campaign.activations_count).toBe(1);
@@ -767,7 +780,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
       isOnline: () => true,
       nowFn: () => clientNow,
     });
-    const atBoundary = await svcAtBoundary.activateOnline(TEST_PROMO_CODE);
+    const atBoundary = await svcAtBoundary.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     expect(atBoundary.ok).toBe(true);
     expect(sim.campaign.activations_count).toBe(2);
 
@@ -782,7 +795,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
       isOnline: () => true,
       nowFn: () => clientNow,
     });
-    const pastBoundary = await svcPastBoundary.activateOnline(TEST_PROMO_CODE);
+    const pastBoundary = await svcPastBoundary.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     expect(pastBoundary.ok).toBe(false);
     expect(pastBoundary.code).toBe('CAMPAIGN_EXPIRED');
     expect(sim.campaign.activations_count).toBe(2);
@@ -815,7 +828,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
         isOnline: () => true,
         nowFn: () => Date.parse('2026-12-15T12:00:00.000Z'),
       });
-      return svc.activateOnline(TEST_PROMO_CODE);
+      return svc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     });
 
     const finalResults = await Promise.all(finalWave);
@@ -835,7 +848,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
       isOnline: () => true,
       nowFn: () => Date.parse('2026-12-15T12:00:01.000Z'),
     });
-    const res401 = await svc401.activateOnline(TEST_PROMO_CODE);
+    const res401 = await svc401.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     expect(res401.ok).toBe(false);
     expect(res401.code).toBe('CAMPAIGN_LIMIT_REACHED');
     expect(simFinal.campaign.activations_count).toBe(400);
@@ -851,7 +864,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
         isOnline: () => true,
         nowFn: () => Date.parse('2026-12-15T12:00:00.000Z'),
       });
-      return svc.activateOnline(TEST_PROMO_CODE);
+      return svc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     });
 
     const fullResults = await Promise.all(fullWave);
@@ -873,7 +886,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
         isOnline: () => true,
         nowFn: () => Date.parse('2026-12-15T12:00:00.000Z'),
       });
-      return svc.activateOnline(TEST_PROMO_CODE);
+      return svc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     });
     const dupResults = await Promise.all(dupWave);
     // Server consumes strictly 1 slot across all 25 simultaneous requests from the same device.
@@ -914,7 +927,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
         isOnline: () => true,
         nowFn: () => Date.parse('2027-03-02T21:59:58.950Z'),
       });
-      return svc.activateOnline(TEST_PROMO_CODE);
+      return svc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     });
 
     const results = await Promise.all(wave);
@@ -951,7 +964,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
         nowFn: () => Date.parse('2026-12-15T12:00:00.000Z'),
       });
 
-      const res = await svc.activateOnline(TEST_PROMO_CODE);
+      const res = await svc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
       expect(res.ok).toBe(false);
       expect(sim.campaign.activations_count).toBe(0);
       expect(sim.licenses.size).toBe(0);
@@ -1034,7 +1047,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
       nowFn: () => localClockMs,
     });
 
-    const act = await svc.activateOnline(TEST_PROMO_CODE);
+    const act = await svc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     expect(act.ok).toBe(true);
 
     // Seed user financial data in IndexedDB (must NEVER be deleted on expiration)
@@ -1101,7 +1114,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
       isOnline: () => true,
       nowFn: () => purityClockMs,
     });
-    expect((await svcPurity.activateOnline(TEST_PROMO_CODE)).ok).toBe(true);
+    expect((await svcPurity.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS)).ok).toBe(true);
     const trustedBeforeJump = loadClockStateSync(storePurity).maxTrustedServerTimeMs;
     expect(trustedBeforeJump).toBe(Date.parse('2026-12-10T10:00:00.000Z'));
 
@@ -1191,7 +1204,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
       isOnline: () => true,
       nowFn: () => Date.parse('2026-12-15T12:00:00.000Z'),
     });
-    const actRes = await devSvc.activateOnline(TEST_PROMO_CODE);
+    const actRes = await devSvc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     expect(actRes.ok).toBe(true);
     expect(sim.campaign.activations_count).toBe(1);
 
@@ -1219,7 +1232,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
     expect(sim.claimsByDevice.size).toBe(1);
 
     // Revoked device CANNOT reclaim a slot
-    const reclaimRes = await devSvc.activateOnline(TEST_PROMO_CODE);
+    const reclaimRes = await devSvc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
     expect(reclaimRes.ok).toBe(false);
     expect(reclaimRes.code).toBe('LICENSE_REVOKED');
     expect(sim.campaign.activations_count).toBe(1);
@@ -1339,7 +1352,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
       isOnline: () => true,
       nowFn: () => baseTimeMs,
     });
-    expect((await seedSvc.activateOnline(TEST_PROMO_CODE)).ok).toBe(true);
+    expect((await seedSvc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS)).ok).toBe(true);
     const initialStored = JSON.parse(store.getItem(LICENSE_RECEIPT_STORAGE_KEY)!) as {
       lastVerifiedAt: string;
     };
@@ -1419,7 +1432,7 @@ describe('Drive Profit — Promotional Campaign (400 Cap, Fixed Expiry, Signed T
         isOnline: () => true,
         nowFn: () => baseTimeMs,
       });
-      const aRes = await actSvc.activateOnline(TEST_PROMO_CODE);
+      const aRes = await actSvc.activateOnline(TEST_PROMO_CODE, VALID_PROMO_OPTS);
       expect(aRes.ok, `activate case: ${tc.name}`).toBe(false);
       expect(aRes.code, `activate code: ${tc.name}`).toBe('INVALID_RECEIPT');
       expect(actStore.getItem(LICENSE_RECEIPT_STORAGE_KEY), `receipt not saved: ${tc.name}`).toBeNull();

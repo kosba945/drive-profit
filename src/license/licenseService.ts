@@ -1,3 +1,4 @@
+import { normalizeCustomerName, normalizeEgyptianPhone } from './phone';
 import {
   isValidLicenseKeyFormat,
   isValidPromoCodeFormat,
@@ -18,6 +19,7 @@ import {
   type KeyValueStore,
 } from './storage';
 import type {
+  ActivateOptions,
   ActivateResult,
   LicenseConfig,
   LicenseErrorCode,
@@ -68,6 +70,14 @@ export function getArabicLicenseError(code?: LicenseErrorCode, retryAfterSeconds
   switch (code) {
     case 'INVALID_KEY':
       return 'مفتاح التفعيل غير صحيح. تأكد من كتابته بالشكل الصحيح (DP-XXXX-XXXX-XXXX) أو إدخال كود عرض ترويجي صالح.';
+    case 'INVALID_NAME':
+      return 'يرجى إدخال الاسم بالكامل بشكل صحيح (حرفان على الأقل).';
+    case 'INVALID_PHONE':
+      return 'يرجى إدخال رقم موبايل مصري صحيح (مثال: 010XXXXXXXX أو 10XXXXXXXX).';
+    case 'CLIENT_UPDATE_REQUIRED':
+      return 'يتوفر تحديث جديد للتطبيق مطلوب قبل تفعيل العرض الترويجي. يرجى تحديث الصفحة الآن.';
+    case 'PROMO_MAINTENANCE':
+      return 'خدمة تفعيل العروض الترويجية في صيانة مؤقتة لتحديث النظام. يرجى المحاولة بعد دقائق قليلة.';
     case 'ALREADY_USED_ON_OTHER_DEVICE':
       return 'هذا المفتاح مُفعّل بالفعل على جهاز آخر. تواصل مع المالك لإعادة ضبط الجهاز إذا قمت بتغيير هاتفك.';
     case 'LICENSE_REVOKED':
@@ -97,6 +107,72 @@ export function getArabicLicenseError(code?: LicenseErrorCode, retryAfterSeconds
     default:
       return 'حدث خطأ غير متوقع أثناء التفعيل. يرجى المحاولة مرة أخرى.';
   }
+}
+
+export async function checkForMandatoryClientUpdate(
+  fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+  currentBuildId: string | undefined = typeof __APP_BUILD_ID__ === 'string' ? __APP_BUILD_ID__ : undefined
+): Promise<{ updateRequired: boolean; reason?: 'sw_waiting' | 'build_mismatch' }> {
+  if (typeof window === 'undefined') {
+    return { updateRequired: false };
+  }
+
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) {
+        await reg.update().catch(() => {});
+        if (reg.waiting) {
+          return { updateRequired: true, reason: 'sw_waiting' };
+        }
+      }
+    }
+  } catch {
+    // Ignore SW check failures
+  }
+
+  if (!currentBuildId) {
+    return { updateRequired: false };
+  }
+
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 2500) : null;
+    try {
+      const res = await fetchImpl(`/version.json?t=${Date.now()}`, {
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (res.ok) {
+        const data = (await res.json().catch(() => null)) as { buildId?: unknown } | null;
+        if (typeof data?.buildId === 'string' && data.buildId && data.buildId !== currentBuildId) {
+          return { updateRequired: true, reason: 'build_mismatch' };
+        }
+      }
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch {
+    // Fail open when offline or unreachable; server-side version guard remains authoritative
+  }
+
+  return { updateRequired: false };
+}
+
+export async function applyMandatoryClientUpdate(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    if ('serviceWorker' in navigator && navigator.serviceWorker) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg?.waiting) {
+        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+  } catch {
+    // Fallback to direct hard reload
+  }
+  window.location.reload();
 }
 
 export interface LicenseServiceDeps {
@@ -283,7 +359,7 @@ export class LicenseService {
    * Activates either a Lifetime license key (DP-XXXX-XXXX-XXXX) or a promotional campaign code
    * online via Supabase Edge Function `activate-license`.
    */
-  async activateOnline(rawLicenseKey: string): Promise<ActivateResult> {
+  async activateOnline(rawLicenseKey: string, options?: ActivateOptions): Promise<ActivateResult> {
     if (!this.isConfigured()) {
       return {
         ok: false,
@@ -312,10 +388,41 @@ export class LicenseService {
       };
     }
 
+    let normalizedName: string | null = null;
+    let normalizedPhone: string | null = null;
+    if (isPromoFmt) {
+      normalizedName = normalizeCustomerName(options?.customerName);
+      if (!normalizedName) {
+        return {
+          ok: false,
+          code: 'INVALID_NAME',
+          message: getArabicLicenseError('INVALID_NAME'),
+        };
+      }
+      normalizedPhone = normalizeEgyptianPhone(options?.customerPhone);
+      if (!normalizedPhone) {
+        return {
+          ok: false,
+          code: 'INVALID_PHONE',
+          message: getArabicLicenseError('INVALID_PHONE'),
+        };
+      }
+    }
+
     const deviceId = this.getDeviceId();
     const deviceLabel = getDeviceLabel();
 
     try {
+      const requestBody: Record<string, unknown> = {
+        licenseKey: normalizedInput,
+        deviceId,
+        deviceLabel,
+      };
+      if (isPromoFmt && normalizedPhone && normalizedName) {
+        requestBody.customerName = normalizedName;
+        requestBody.customerPhone = normalizedPhone;
+      }
+
       const response = await this.fetchImpl(
         `${this.config.supabaseUrl}/functions/v1/activate-license`,
         {
@@ -326,11 +433,7 @@ export class LicenseService {
             Authorization: `Bearer ${this.config.supabaseAnonKey}`,
           },
           cache: 'no-store',
-          body: JSON.stringify({
-            licenseKey: normalizedInput,
-            deviceId,
-            deviceLabel,
-          }),
+          body: JSON.stringify(requestBody),
         }
       );
 
